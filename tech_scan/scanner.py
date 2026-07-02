@@ -13,13 +13,21 @@ from .fetchers.auto import (
 )
 from .fetch_pipeline import FetchExecutor
 from .fetchers.browser import AsyncBrowserPool
-from .models import CacheInfo, FetchObservation, Observation, ResolvedObservation, ScanResult, TechnologyResult
+from .models import (
+    CacheInfo,
+    FetchObservation,
+    Observation,
+    ResolvedObservation,
+    ScanResult,
+    TechnologyResult,
+)
 from .normalize import expand_targets
 from .observations import (
     browser_fallback_failed_observation,
     cached_auto_fallback_skipped_observation,
     collect_header_observations,
 )
+from .providers.base import Provider
 from .providers import build_providers, merge_findings
 
 
@@ -43,6 +51,7 @@ class ScanRunner:
         provider_names: list[str],
         browser_session: AsyncBrowserPool | None = None,
         run_blocking: BlockingRunner = run_blocking_in_thread,
+        providers: list[Provider] | None = None,
     ):
         self.args = args
         self.providers_requested = providers_requested
@@ -52,7 +61,9 @@ class ScanRunner:
         )
         if not hasattr(self.args, "cache"):
             self.args.cache = "refresh" if getattr(self.args, "refresh", False) else "use"
-        self.providers = build_providers(providers_requested)
+        self.providers = (
+            providers if providers is not None else build_providers(providers_requested)
+        )
         self.fetch_executor = FetchExecutor(
             args,
             browser_session,
@@ -244,6 +255,7 @@ def scan_target(
     providers_requested: list[str],
     provider_names: list[str],
     browser_session: AsyncBrowserPool | None = None,
+    providers: list[Provider] | None = None,
 ) -> ScanResult:
     return asyncio.run(ScanRunner(
         args,
@@ -251,6 +263,7 @@ def scan_target(
         provider_names,
         browser_session,
         run_blocking_direct,
+        providers,
     ).scan_target_async(raw_target, target))
 
 
@@ -261,6 +274,7 @@ def scan_input(
     provider_names: list[str],
     browser_session: AsyncBrowserPool | None = None,
     emit_result: ResultEmitter | None = None,
+    providers: list[Provider] | None = None,
 ) -> list[ScanResult]:
     return asyncio.run(ScanRunner(
         args,
@@ -268,6 +282,7 @@ def scan_input(
         provider_names,
         browser_session,
         run_blocking_direct,
+        providers,
     ).scan_input_async(raw_target, emit_result))
 
 
@@ -278,10 +293,12 @@ async def scan_input_async(
     provider_names: list[str],
     browser_session: AsyncBrowserPool | None = None,
     emit_result: ResultEmitter | None = None,
+    providers: list[Provider] | None = None,
 ) -> list[ScanResult]:
     return await ScanRunner(
         args,
         providers_requested,
         provider_names,
         browser_session,
+        providers=providers,
     ).scan_input_async(raw_target, emit_result)

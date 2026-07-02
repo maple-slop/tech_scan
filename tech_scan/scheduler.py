@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from .fetchers.browser import AsyncBrowserPool
 from .models import ScanResult
+from .providers import build_providers
 from .scanner import scan_input, scan_input_async
 
 
@@ -123,6 +124,7 @@ class RequestScheduler:
             self.task_queue.put(None)
 
     def _worker(self) -> None:
+        providers = build_providers(self.providers_requested)
         while not self.stop_event.is_set():
             target = self.task_queue.get()
             if target is None or self.stop_event.is_set():
@@ -135,6 +137,7 @@ class RequestScheduler:
                     self.provider_names,
                     None,
                     emit_result=self._emit_result,
+                    providers=providers,
                 )
                 self._put_message(WorkerMessage(done=True))
             except BaseException as exc:
@@ -194,6 +197,7 @@ async def run_browser_or_auto(
     semaphore = asyncio.Semaphore(args.concurrency)
     tasks: list[asyncio.Task[None]] = []
     shutdown_requested = False
+    providers = build_providers(providers_requested)
 
     async with AsyncBrowserPool(
         args.proxy,
@@ -222,6 +226,7 @@ async def run_browser_or_auto(
                             if shutdown_requested
                             else _print_ready(args, result, print_result)
                         ),
+                        providers=providers,
                     )
                     args._diagnostics.log(3, f"async scan end: target={target}")
             except BaseException:

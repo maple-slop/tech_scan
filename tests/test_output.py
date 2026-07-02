@@ -358,7 +358,7 @@ class OutputTests(unittest.TestCase):
                 "error": None,
             }
 
-            def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None):
+            def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
                 if emit_result:
                     emit_result(fetch_result)
                 return [fetch_result]
@@ -374,7 +374,7 @@ class OutputTests(unittest.TestCase):
     def test_main_requests_output_is_eager_completion_order(self):
         first_can_finish = threading.Event()
 
-        def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None):
+        def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
             if target == "a.example":
                 self.assertTrue(first_can_finish.wait(timeout=5))
             else:
@@ -414,12 +414,43 @@ class OutputTests(unittest.TestCase):
         lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
         self.assertEqual([line["input"] for line in lines], ["b.example", "a.example"])
 
+    def test_main_requests_reuses_providers_per_worker(self):
+        provider_instances = [object()]
+        seen_providers = []
+
+        def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
+            seen_providers.append(providers)
+            assert emit_result is not None
+            emit_result(RESULT)
+            return [RESULT]
+
+        with TemporaryDirectory() as tmpdir:
+            args = [
+                "--db",
+                str(Path(tmpdir) / "results.db"),
+                "--mode",
+                "requests",
+                "--output",
+                "jsonl",
+                "--concurrency",
+                "1",
+            ]
+            with patch("tech_scan.scheduler.build_providers", return_value=provider_instances) as build_mock:
+                with patch("tech_scan.scheduler.scan_input", side_effect=fake_scan_input):
+                    with patch("sys.stdin", io.StringIO("a.example\nb.example\n")):
+                        stdout = io.StringIO()
+                        with redirect_stdout(stdout):
+                            self.assertEqual(main(args), 0)
+
+        self.assertEqual(build_mock.call_count, 1)
+        self.assertEqual(seen_providers, [provider_instances, provider_instances])
+
     def test_main_requests_prints_first_concrete_result_before_second_finishes(self):
         first_emitted = threading.Event()
         release_second = threading.Event()
         exit_code = {}
 
-        def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None):
+        def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
             results = [
                 {
                     "input": target,
@@ -512,7 +543,7 @@ class OutputTests(unittest.TestCase):
             async def __aexit__(self, exc_type, exc, tb):
                 self.closed = True
 
-        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None):
+        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
             self.assertIs(browser_session, pools[0])
             results = [{
                 "input": target,
@@ -563,7 +594,7 @@ class OutputTests(unittest.TestCase):
             async def __aexit__(self, exc_type, exc, tb):
                 pass
 
-        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None):
+        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
             if target == "a.example":
                 await asyncio.sleep(0.05)
             results = [{
@@ -602,6 +633,48 @@ class OutputTests(unittest.TestCase):
         lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
         self.assertEqual([line["input"] for line in lines], ["b.example", "a.example"])
 
+    def test_main_browser_reuses_providers_for_async_run(self):
+        provider_instances = [object()]
+        seen_providers = []
+
+        class FakeAsyncBrowserPool:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                pass
+
+        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
+            seen_providers.append(providers)
+            assert emit_result is not None
+            emit_result(RESULT)
+            return [RESULT]
+
+        with TemporaryDirectory() as tmpdir:
+            args = [
+                "--db",
+                str(Path(tmpdir) / "results.db"),
+                "--mode",
+                "browser",
+                "--output",
+                "jsonl",
+                "--concurrency",
+                "2",
+            ]
+            with patch("tech_scan.scheduler.AsyncBrowserPool", FakeAsyncBrowserPool):
+                with patch("tech_scan.scheduler.build_providers", return_value=provider_instances) as build_mock:
+                    with patch("tech_scan.scheduler.scan_input_async", side_effect=fake_scan_input):
+                        with patch("sys.stdin", io.StringIO("a.example\nb.example\n")):
+                            stdout = io.StringIO()
+                            with redirect_stdout(stdout):
+                                self.assertEqual(main(args), 0)
+
+        self.assertEqual(build_mock.call_count, 1)
+        self.assertEqual(seen_providers, [provider_instances, provider_instances])
+
     def test_main_browser_prints_first_concrete_result_before_second_finishes(self):
         first_emitted = threading.Event()
         release_second = threading.Event()
@@ -617,7 +690,7 @@ class OutputTests(unittest.TestCase):
             async def __aexit__(self, exc_type, exc, tb):
                 pass
 
-        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None):
+        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
             results = [
                 {
                     "input": target,
@@ -696,7 +769,7 @@ class OutputTests(unittest.TestCase):
             async def __aexit__(self, exc_type, exc, tb):
                 pass
 
-        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None):
+        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
             if target == "a.example":
                 await asyncio.sleep(0.05)
             results = [{
@@ -750,7 +823,7 @@ class OutputTests(unittest.TestCase):
             async def __aexit__(self, exc_type, exc, tb):
                 pass
 
-        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None):
+        async def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
             results = [
                 {
                     "input": target,
@@ -819,7 +892,7 @@ class OutputTests(unittest.TestCase):
         self.assertEqual([line["url"] for line in lines], ["http://example.com/", "https://example.com/"])
 
     def test_jsonl_output_stays_stdout_and_verbosity_logs_go_to_stderr(self):
-        def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None):
+        def fake_scan_input(target, args, providers_requested, provider_names, browser_session=None, emit_result=None, providers=None):
             args._diagnostics.log(1, f"diagnostic for {target}")
             results = [{
                 "input": target,
