@@ -15,6 +15,8 @@ Do not expand into analytics, payment, auth, or ads unless the user explicitly a
 
 This is early-stage software. Prefer clean internal design over backward compatibility by default, including breaking Python import compatibility, cache schema compatibility, or CLI behavior when it materially simplifies the project. When doing so, explicitly tell the user what compatibility is being broken and why.
 
+When performing actions avoid finding workaround to the sandbox, just ask for permission instead.
+
 ## CLI Behavior
 
 Common commands:
