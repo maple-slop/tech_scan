@@ -16,6 +16,7 @@ from tech_scan.providers.signals import DetectionSignals
 import tech_scan.providers.wappalyzer_engine as wappalyzer_engine
 import tech_scan.providers.signals as provider_signals
 from tech_scan.providers.regex_compile import compile_regex, compile_regex_or_none, re2
+from tech_scan.providers.wappalyzer_engine import _literal_prefilter
 
 
 def make_fetch(headers=None, cookies=None, body="", globals_=None, url="https://example.com"):
@@ -863,6 +864,45 @@ class ProviderTests(unittest.TestCase):
 
         self.assertEqual(detected, [])
         self.assertEqual(search_count, 0)
+
+    def test_wappalyzergo_text_literal_prefilter_skips_regex_misses(self):
+        search_count = 0
+
+        class CountingPattern:
+            def search(self, haystack):
+                nonlocal search_count
+                search_count += 1
+                return None
+
+        with patch.object(
+            wappalyzer_engine,
+            "compile_regex_or_none",
+            return_value=CountingPattern(),
+        ):
+            provider = WappalyzerGoProvider(
+                {
+                    "apps": {
+                        "Html Marker": {
+                            "cats": [12],
+                            "html": [r"definitely-absent-marker"],
+                        }
+                    }
+                }
+            )
+
+        detected = provider.detect(make_fetch(body="<main>different content</main>"))
+
+        self.assertEqual(detected, [])
+        self.assertEqual(search_count, 0)
+
+    def test_wappalyzergo_literal_prefilter_is_conservative(self):
+        self.assertEqual(_literal_prefilter(r"jquery\.min\.js"), "jquery.min.js")
+        self.assertEqual(_literal_prefilter(r"/_next/static/"), "/_next/static/")
+        self.assertIsNone(_literal_prefilter(r"jquery.min.js"))
+        self.assertIsNone(_literal_prefilter(r"react(?:\.min)?\.js"))
+        self.assertIsNone(_literal_prefilter(r"foo[0-9]+\.js"))
+        self.assertIsNone(_literal_prefilter(r"^/assets/app\.js$"))
+        self.assertIsNone(_literal_prefilter(r"chunk-\d+\.js"))
 
     def test_wappalyzergo_script_src_prefilter_ignores_optional_regex_literals(self):
         provider = WappalyzerGoProvider(

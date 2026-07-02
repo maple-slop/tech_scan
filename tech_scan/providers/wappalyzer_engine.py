@@ -154,11 +154,26 @@ class _ScriptSrcMatch:
     confidence: int = 0
     urls: list[str] = field(default_factory=list)
     resources: list[ResourceObservation] = field(default_factory=list)
+    bodies: list["_TextHaystack"] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _TextHaystack:
+    text: str
+    lower: str
+
+    @classmethod
+    def from_text(cls, value: object) -> "_TextHaystack":
+        text = str(value)
+        return cls(text=text, lower=text.lower())
 
 
 @dataclass
 class _DetectionMatchContext:
     script_src: dict[str, _ScriptSrcMatch] = field(default_factory=dict)
+    body: _TextHaystack = field(default_factory=lambda: _TextHaystack.from_text(""))
+    browser_globals: list[_TextHaystack] = field(default_factory=list)
+    script_bodies: list[_TextHaystack] = field(default_factory=list)
 
     @property
     def script_src_apps(self) -> set[str]:
@@ -174,38 +189,36 @@ def _as_list(value: object) -> list[object]:
 
 
 def _literal_prefilter(pattern: str) -> str | None:
-    if not pattern or any(char in pattern for char in "()?[]{}|+*"):
+    if not pattern:
         return None
 
-    literals: list[str] = []
-    current: list[str] = []
+    literal: list[str] = []
     escaped = False
+    metacharacters = set(r".^$*+?{}[]()|")
+    escapable_literals = set(r".\-_/?:=&%#@+:;,")
 
     for char in pattern:
         if escaped:
-            if char.isalnum() or char in "_-./:@%":
-                current.append(char)
-            else:
-                if len(current) >= 3:
-                    literals.append("".join(current))
-                current = []
+            if char.isalnum():
+                return None
+            if char not in escapable_literals:
+                return None
+            literal.append(char)
             escaped = False
             continue
         if char == "\\":
             escaped = True
             continue
-        if char.isalnum() or char in "_-./@:%":
-            current.append(char)
+        if char in metacharacters:
+            return None
+        if char.isalnum() or char in "_-/@:%#&=;,":
+            literal.append(char)
             continue
-        if len(current) >= 3:
-            literals.append("".join(current))
-        current = []
-
-    if len(current) >= 3:
-        literals.append("".join(current))
-    if not literals:
         return None
-    return max(literals, key=len).lower()
+
+    if escaped or len(literal) < 3:
+        return None
+    return "".join(literal).lower()
 
 
 def _is_text_pattern_collection(value: object) -> bool:
@@ -382,7 +395,11 @@ class _WappalyzerFingerprintProvider(Provider):
         return rules
 
     def _build_match_context(self, signals: DetectionSignals) -> _DetectionMatchContext:
-        context = _DetectionMatchContext()
+        context = _DetectionMatchContext(
+            body=_TextHaystack.from_text(signals.body),
+            browser_globals=[_TextHaystack.from_text(value) for value in signals.browser_globals],
+            script_bodies=[_TextHaystack.from_text(value) for value in signals.script_bodies],
+        )
         if not signals.script_srcs and not signals.script_resources:
             return context
 
@@ -412,6 +429,7 @@ class _WappalyzerFingerprintProvider(Provider):
                         continue
                     if resource.url and resource.url in match.urls:
                         match.resources.append(resource)
+                        match.bodies.append(_TextHaystack.from_text(resource.body))
                         continue
                     lower_url = resource.url.lower() if resource.url else ""
                     if resource.url and any(
@@ -419,6 +437,7 @@ class _WappalyzerFingerprintProvider(Provider):
                         for pattern in app.script_src
                     ):
                         match.resources.append(resource)
+                        match.bodies.append(_TextHaystack.from_text(resource.body))
         return context
 
     def _match_script_src_patterns(
@@ -469,7 +488,7 @@ class _WappalyzerFingerprintProvider(Provider):
             app.cookies, signals.cookies, "wappalyzer cookie", evidence
         ))
         confidence = max(confidence, self._match_text_patterns(
-            app.html, [signals.body], "wappalyzer html", evidence
+            app.html, [context.body], "wappalyzer html", evidence
         ))
         script_src_match = context.script_src.get(app.name)
         if script_src_match is not None:
@@ -482,8 +501,8 @@ class _WappalyzerFingerprintProvider(Provider):
         confidence = max(confidence, self._match_text_patterns(
             app.js,
             [
-                *signals.browser_globals,
-                *self._script_bodies_gated_by_script_src(app, signals, context),
+                *context.browser_globals,
+                *self._script_bodies_gated_by_script_src(app, context),
             ],
             "wappalyzer js",
             evidence,
@@ -506,17 +525,16 @@ class _WappalyzerFingerprintProvider(Provider):
     def _script_bodies_gated_by_script_src(
         self,
         app: _CompiledApp,
-        signals: DetectionSignals,
         context: _DetectionMatchContext,
-    ) -> list[str]:
+    ) -> list[_TextHaystack]:
         if not app.js:
             return []
         if not app.script_src:
-            return signals.script_bodies
+            return context.script_bodies
         match = context.script_src.get(app.name)
         if match is None:
             return []
-        return [str(resource.body) for resource in match.resources if getattr(resource, "body", None)]
+        return match.bodies
 
     def _dimension_for_app(self, app_name: str, app: dict[str, object]) -> str | None:
         categories = app.get("cats") or app.get("categories") or []
@@ -562,16 +580,27 @@ class _WappalyzerFingerprintProvider(Provider):
     def _match_text_patterns(
         self,
         patterns: list[_CompiledPattern],
-        haystacks: list[str],
+        haystacks: list[_TextHaystack],
         evidence_item: str,
         evidence: list[str],
     ) -> int:
         confidence = 0
         for pattern in patterns:
-            if any(pattern.matches(haystack) for haystack in haystacks):
+            if any(pattern.matches_prefiltered(haystack.text, haystack.lower) for haystack in haystacks):
                 confidence = max(confidence, pattern.confidence)
                 if evidence_item and evidence_item not in evidence:
                     evidence.append(evidence_item)
+        return confidence
+
+    def _match_raw_text_patterns(
+        self,
+        patterns: list[_CompiledPattern],
+        haystacks: list[str],
+    ) -> int:
+        confidence = 0
+        for pattern in patterns:
+            if any(pattern.matches(haystack) for haystack in haystacks):
+                confidence = max(confidence, pattern.confidence)
         return confidence
 
     def _match_dom_patterns(
@@ -603,11 +632,9 @@ class _WappalyzerFingerprintProvider(Provider):
                 elif test.kind == "text":
                     selector_confidence = max(
                         selector_confidence,
-                        self._match_text_patterns(
+                        self._match_raw_text_patterns(
                             test.patterns,
                             [node_text(node) for node in nodes],
-                            "",
-                            [],
                         ),
                     )
                 elif test.kind == "attribute" and test.key is not None:
