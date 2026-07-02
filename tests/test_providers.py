@@ -753,6 +753,65 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("wappalyzer header: server", by_name["Hybrid"].evidence)
         self.assertIn("wappalyzer html", by_name["Hybrid"].evidence)
 
+    def test_wappalyzergo_script_src_gates_js_body_matching(self):
+        provider = WappalyzerGoProvider(
+            {
+                "apps": {
+                    "Script Gated": {
+                        "cats": [12],
+                        "scriptSrc": [r"target\.js\;confidence:10"],
+                        "js": [r"FrameworkRuntime\;confidence:90"],
+                    }
+                }
+            }
+        )
+        fetch = make_fetch_with_resources(
+            resources=[
+                script_resource(
+                    url="https://example.com/target.js",
+                    body="/* no framework marker here */",
+                ),
+                script_resource(
+                    url="https://example.com/unrelated.js",
+                    body="FrameworkRuntime.boot()",
+                ),
+            ]
+        )
+
+        by_name = {finding.name: finding for finding in provider.detect(fetch)}
+
+        self.assertIn("Script Gated", by_name)
+        self.assertEqual(by_name["Script Gated"].confidence, 10)
+        self.assertIn("wappalyzer scriptSrc", by_name["Script Gated"].evidence)
+        self.assertNotIn("wappalyzer js", by_name["Script Gated"].evidence)
+
+    def test_wappalyzergo_script_src_allows_matching_script_body(self):
+        provider = WappalyzerGoProvider(
+            {
+                "apps": {
+                    "Script Gated": {
+                        "cats": [12],
+                        "scriptSrc": [r"target\.js\;confidence:10"],
+                        "js": [r"FrameworkRuntime\;confidence:90"],
+                    }
+                }
+            }
+        )
+        fetch = make_fetch_with_resources(
+            resources=[
+                script_resource(
+                    url="https://example.com/target.js",
+                    body="FrameworkRuntime.boot()",
+                )
+            ]
+        )
+
+        by_name = {finding.name: finding for finding in provider.detect(fetch)}
+
+        self.assertIn("Script Gated", by_name)
+        self.assertEqual(by_name["Script Gated"].confidence, 90)
+        self.assertIn("wappalyzer js", by_name["Script Gated"].evidence)
+
     def test_wappalyzergo_dom_exists_matches_captured_html(self):
         provider = WappalyzerGoProvider(
             {

@@ -354,7 +354,13 @@ class _WappalyzerFingerprintProvider(Provider):
             app.meta, signals.meta, "wappalyzer meta", evidence
         ))
         confidence = max(confidence, self._match_text_patterns(
-            app.js, [*signals.browser_globals, *signals.script_bodies], "wappalyzer js", evidence
+            app.js,
+            [
+                *signals.browser_globals,
+                *self._script_bodies_gated_by_script_src(app, signals),
+            ],
+            "wappalyzer js",
+            evidence,
         ))
         confidence = max(confidence, self._match_dom_patterns(
             app.dom, signals, evidence
@@ -370,6 +376,26 @@ class _WappalyzerFingerprintProvider(Provider):
             confidence=confidence or 100,
             evidence=evidence,
         )
+
+    def _script_bodies_gated_by_script_src(
+        self,
+        app: _CompiledApp,
+        signals: DetectionSignals,
+    ) -> list[str]:
+        if not app.js:
+            return []
+        if not app.script_src:
+            return signals.script_bodies
+
+        gated_bodies = []
+        for resource in signals.script_resources:
+            if resource.error or not resource.body:
+                continue
+            if resource.status is not None and not (200 <= resource.status < 400):
+                continue
+            if any(pattern.matches(resource.url) for pattern in app.script_src):
+                gated_bodies.append(resource.body)
+        return gated_bodies
 
     def _dimension_for_app(self, app_name: str, app: dict[str, object]) -> str | None:
         categories = app.get("cats") or app.get("categories") or []
