@@ -32,6 +32,10 @@ def extract_attrs(tag_attrs: str) -> dict[str, str]:
 
 def extract_script_srcs(body: str) -> list[str]:
     parser = _parse(body)
+    return extract_script_srcs_from_parser(parser)
+
+
+def extract_script_srcs_from_parser(parser: HTMLParser | None) -> list[str]:
     if parser is None:
         return []
     urls: list[str] = []
@@ -44,6 +48,10 @@ def extract_script_srcs(body: str) -> list[str]:
 
 def extract_meta(body: str) -> dict[str, list[str]]:
     parser = _parse(body)
+    return extract_meta_from_parser(parser)
+
+
+def extract_meta_from_parser(parser: HTMLParser | None) -> dict[str, list[str]]:
     if parser is None:
         return {}
     meta: dict[str, list[str]] = {}
@@ -62,6 +70,14 @@ def extract_url_attrs(
 ) -> list[str]:
     wanted = attr_names or ("href", "src", "action", "formaction")
     parser = _parse(body)
+    return extract_url_attrs_from_parser(parser, wanted)
+
+
+def extract_url_attrs_from_parser(
+    parser: HTMLParser | None,
+    attr_names: tuple[str, ...] | None = None,
+) -> list[str]:
+    wanted = attr_names or ("href", "src", "action", "formaction")
     if parser is None:
         return []
     urls: list[str] = []

@@ -24,7 +24,17 @@ from tech_scan.fetchers.browser import (
     ubol_extension_path,
 )
 from tech_scan.fetchers.requests import fetch_requests
-from tech_scan.html_extract import extract_attrs, extract_meta, extract_script_srcs, extract_url_attrs
+from selectolax.parser import HTMLParser
+
+from tech_scan.html_extract import (
+    extract_attrs,
+    extract_meta,
+    extract_meta_from_parser,
+    extract_script_srcs,
+    extract_script_srcs_from_parser,
+    extract_url_attrs,
+    extract_url_attrs_from_parser,
+)
 from tech_scan.models import FetchResult
 from tech_scan.url_policy import redirect_target, same_hostname
 
@@ -260,6 +270,13 @@ class FetchTests(unittest.TestCase):
             extract_url_attrs(body),
             ["/app.js", "/admin", "/save", "/alternate"],
         )
+        parser = HTMLParser(body)
+        self.assertEqual(extract_script_srcs_from_parser(parser), extract_script_srcs(body))
+        self.assertEqual(extract_meta_from_parser(parser), extract_meta(body))
+        self.assertEqual(extract_url_attrs_from_parser(parser), extract_url_attrs(body))
+        self.assertEqual(extract_script_srcs_from_parser(None), [])
+        self.assertEqual(extract_meta_from_parser(None), {})
+        self.assertEqual(extract_url_attrs_from_parser(None), [])
 
     def test_shared_html_extractors_use_html_parser_attributes(self):
         body = (

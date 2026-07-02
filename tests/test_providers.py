@@ -755,14 +755,13 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("https://example.com/_astro/app.js", signals.embedded_urls)
         self.assertNotIn("https://other.test/index.php", signals.embedded_urls)
 
-    def test_detection_signals_parse_dom_lazily(self):
-        signals = DetectionSignals.from_fetch(make_fetch(body="<main></main>"))
-
-        with patch.object(provider_signals, "_parse_dom", wraps=provider_signals._parse_dom) as parse_mock:
+    def test_detection_signals_reuses_parser_for_dom_access(self):
+        with patch.object(provider_signals, "_parse_body", wraps=provider_signals._parse_body) as parse_mock:
+            signals = DetectionSignals.from_fetch(make_fetch(body="<main></main>"))
             self.assertEqual(signals.body, "<main></main>")
-            parse_mock.assert_not_called()
-            self.assertIsNotNone(signals.dom_parser)
-            self.assertIsNotNone(signals.dom_parser)
+            parser = signals.dom_parser
+            self.assertIsNotNone(parser)
+            self.assertIs(signals.dom_parser, parser)
 
         self.assertEqual(parse_mock.call_count, 1)
 
