@@ -1,8 +1,7 @@
 from __future__ import annotations
-
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
-from typing import Protocol
+from typing import Protocol, Any
 
 
 class SearchablePattern(Protocol):
@@ -11,96 +10,109 @@ class SearchablePattern(Protocol):
 
 try:
     import re2
-except ImportError:  # pragma: no cover - exercised when optional wheel is absent.
+except ImportError:
     re2 = None
 
+_MATCH = object()
+_IGNORECASE = re.I | re.IGNORECASE
+_RE2_ALLOWED_FLAGS = _IGNORECASE | getattr(re, "NOFLAG", 0)
 
-@dataclass(frozen=True)
-class CompiledSearchPattern:
-    regex: SearchablePattern
-    required_literal: str
+
+@dataclass
+class LazySearchPattern:
+    pattern: str
+    flags: int = re.I
+    literal_prefilter: bool = False
+
+    _regex: Any = field(default=None, init=False)
+    _literal: str | None = field(default=None, init=False)
+    _literal_case_sensitive: bool = field(default=False, init=False)
+    _compile_failed: bool = field(default=False, init=False)
 
     def search(self, string: str, /) -> object | None:
-        if self.required_literal not in string.lower():
+        if self._compile_failed:
             return None
-        return self.regex.search(string)
+
+        if self._regex is None and self._literal is None:
+            self._compile()
+
+        if self._literal is not None:
+            haystack = string if self._literal_case_sensitive else string.lower()
+            return _MATCH if self._literal in haystack else None
+
+        return self._regex.search(string) if self._regex is not None else None
+
+    def _compile(self) -> None:
+        if self.literal_prefilter:
+            self._literal_case_sensitive = not bool(self.flags & _IGNORECASE)
+            self._literal = extract_literal(
+                self.pattern,
+                case_sensitive=self._literal_case_sensitive,
+            )
+            if self._literal is not None:
+                return
+
+        self._regex = compile_re2(self.pattern, self.flags) or compile_re(
+            self.pattern, self.flags
+        )
+        if self._regex is None:
+            self._compile_failed = True
 
 
 def compile_regex(
-    pattern: str,
-    flags: int = re.I,
-    *,
-    literal_prefilter: bool = False,
-) -> SearchablePattern:
-    re2_pattern = compile_regex_or_none(pattern, flags, literal_prefilter=literal_prefilter)
-    if re2_pattern is not None:
-        return re2_pattern
-    return re.compile(pattern, flags)
+    pattern: str, flags: int = re.I, *, literal_prefilter: bool = False
+) -> LazySearchPattern:
+    return LazySearchPattern(pattern, flags, literal_prefilter)
 
 
-def compile_regex_or_none(
-    pattern: str,
-    flags: int = re.I,
-    *,
-    literal_prefilter: bool = False,
-) -> SearchablePattern | None:
-    compiled = None
-    if re2 is not None:
-        compiled = _compile_re2(pattern, flags)
-    if compiled is None:
-        try:
-            compiled = re.compile(pattern, flags)
-        except re.error:
-            return None
-    if not literal_prefilter:
-        return compiled
-    literal = _literal_prefilter(pattern)
-    if literal is None:
-        return compiled
-    return CompiledSearchPattern(regex=compiled, required_literal=literal)
+def compile_re(pattern: str, flags: int) -> Any | None:
+    try:
+        return re.compile(pattern, flags)
+    except re.error:
+        return None
 
 
-def _compile_re2(pattern: str, flags: int) -> SearchablePattern | None:
-    if re2 is None or flags & ~(re.I | re.IGNORECASE | re.NOFLAG):
+def compile_re2(pattern: str, flags: int) -> Any | None:
+    if re2 is None or flags & ~_RE2_ALLOWED_FLAGS:
         return None
 
     options = re2.Options()
-    options.case_sensitive = not bool(flags & (re.I | re.IGNORECASE))
+    options.case_sensitive = not bool(flags & _IGNORECASE)
     options.log_errors = False
+
     try:
         return re2.compile(pattern, options=options)
     except re2.error:
         return None
 
 
-def _literal_prefilter(pattern: str) -> str | None:
+def extract_literal(pattern: str, *, case_sensitive: bool = False) -> str | None:
     if not pattern:
         return None
 
-    literal: list[str] = []
+    literal = []
     escaped = False
-    metacharacters = set(r".^$*+?{}[]()|")
-    escapable_literals = set(r".\-_/?:=&%#@+:;,")
+    meta = set(r".^$*+?{}[]()|")
+    normal = set("_-/@:%#&=;,")
+    escapable = set(r".\-_/?:=&%#@+:;,")
 
-    for char in pattern:
+    for ch in pattern:
         if escaped:
-            if char.isalnum():
+            if ch.isalnum() or ch not in escapable:
                 return None
-            if char not in escapable_literals:
-                return None
-            literal.append(char)
+            literal.append(ch)
             escaped = False
-            continue
-        if char == "\\":
+        elif ch == "\\":
             escaped = True
-            continue
-        if char in metacharacters:
+        elif ch in meta:
             return None
-        if char.isalnum() or char in "_-/@:%#&=;,":
-            literal.append(char)
-            continue
-        return None
+        elif ch.isalnum() or ch in normal:
+            literal.append(ch)
+        else:
+            return None
 
     if escaped or len(literal) < 3:
         return None
-    return "".join(literal).lower()
+
+    s = "".join(literal)
+    return s if case_sensitive else s.lower()

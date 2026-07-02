@@ -17,7 +17,7 @@ from tech_scan.models import (
 )
 
 from .base import Provider
-from .regex_compile import SearchablePattern, compile_regex_or_none
+from .regex_compile import SearchablePattern, compile_regex
 from .signals import DetectionSignals, node_attributes, node_text
 
 
@@ -90,7 +90,7 @@ class _CompiledPattern:
                     confidence = 100
         regex = None
         if pattern:
-            regex = compile_regex_or_none(pattern, literal_prefilter=literal_prefilter)
+            regex = compile_regex(pattern, literal_prefilter=literal_prefilter)
         return cls(
             pattern=pattern,
             confidence=max(0, min(confidence, 100)),
