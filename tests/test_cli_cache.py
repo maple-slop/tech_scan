@@ -6,8 +6,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tech_scan.diagnostics import Diagnostics
-from tech_scan.models import FetchResult, ResourceObservation
-from tech_scan.scanner import scan_input, scan_target as scan_concrete_target
+from tech_scan.models import FetchResult, Finding, ResourceObservation
+from tech_scan.scanner import ScanRunner, scan_input, scan_target as scan_concrete_target
 from tech_scan.sanity import SanityResult
 
 
@@ -93,6 +93,57 @@ class CliCacheTests(unittest.TestCase):
 
         self.assertEqual([result["url"] for result in results], ["http://example.com", "https://example.com"])
         self.assertEqual([call.args[1] for call in fetch_mock.call_args_list], ["http://example.com", "https://example.com"])
+
+    def test_scan_runner_builds_detection_signals_once_per_fetch(self):
+        class FakeProvider:
+            name = "fake"
+
+            def __init__(self):
+                self.signals_seen = []
+
+            def detect_with_signals(self, fetch, signals):
+                self.signals_seen.append(signals)
+                return [
+                    Finding(
+                        name=self.name,
+                        dimension="backend_framework",
+                        provider=self.name,
+                        confidence=50,
+                        evidence=["fake"],
+                    )
+                ]
+
+        with TemporaryDirectory() as tmpdir:
+            args = args_for(Path(tmpdir) / "results.db")
+            providers = [FakeProvider(), FakeProvider()]
+            fetch = FetchResult(
+                input="example.com",
+                url="https://example.com",
+                final_url="https://example.com",
+                status=200,
+                headers={},
+                cookies={},
+                body="<html></html>",
+                mode="requests",
+            )
+            signals = object()
+            runner = ScanRunner(
+                args,
+                ["builtin"],
+                ["builtin"],
+                providers=providers,
+            )
+
+            with patch(
+                "tech_scan.scanner.DetectionSignals.from_fetch",
+                return_value=signals,
+            ) as from_fetch:
+                findings = runner._detect(fetch, "requests", "https://example.com")
+
+        self.assertEqual(from_fetch.call_count, 1)
+        self.assertEqual(len(findings), 2)
+        self.assertIs(providers[0].signals_seen[0], signals)
+        self.assertIs(providers[1].signals_seen[0], signals)
 
     def test_scan_input_preserves_concrete_url_when_http_redirects_to_https(self):
         with TemporaryDirectory() as tmpdir:

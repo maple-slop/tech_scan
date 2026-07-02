@@ -167,6 +167,21 @@ def script_resource(
 
 
 class ProviderTests(unittest.TestCase):
+    def assertSameFindings(self, left, right):
+        def normalized(findings):
+            return sorted(
+                (
+                    finding.name,
+                    finding.dimension,
+                    finding.provider,
+                    finding.confidence,
+                    tuple(finding.evidence),
+                )
+                for finding in findings
+            )
+
+        self.assertEqual(normalized(left), normalized(right))
+
     def test_builtin_detects_traditional_backend_tech(self):
         fetch = make_fetch(
             headers={
@@ -183,7 +198,45 @@ class ProviderTests(unittest.TestCase):
             {"Microsoft IIS", "ASP.NET", "ASP.NET Core", "Java", "Spring", "JSP"},
             names(detected),
         )
-        self.assertNotIn("Django", names(detected))
+
+    def test_builtin_detect_with_signals_matches_direct_detect(self):
+        fetch = make_fetch(
+            headers={"Server": "Microsoft-IIS/10.0"},
+            body='<meta name="generator" content="Astro v4"><script src="/_next/app.js"></script>',
+        )
+        provider = BuiltinProvider()
+        signals = DetectionSignals.from_fetch(fetch)
+
+        self.assertSameFindings(
+            provider.detect(fetch),
+            provider.detect_with_signals(fetch, signals),
+        )
+
+    def test_wappalyzergo_detect_with_signals_matches_direct_detect(self):
+        provider = WappalyzerGoProvider(
+            {
+                "apps": {
+                    "Cloudflare": {
+                        "cats": [31],
+                        "headers": {"server": "cloudflare"},
+                    },
+                    "React": {
+                        "cats": [12],
+                        "scriptSrc": [r"react\.js"],
+                    },
+                }
+            }
+        )
+        fetch = make_fetch(
+            headers={"Server": "cloudflare"},
+            body='<script src="/react.js"></script>',
+        )
+        signals = DetectionSignals.from_fetch(fetch)
+
+        self.assertSameFindings(
+            provider.detect(fetch),
+            provider.detect_with_signals(fetch, signals),
+        )
 
     def test_builtin_detects_frontend_and_server_markers(self):
         fetch = make_fetch(

@@ -29,6 +29,7 @@ from .observations import (
 )
 from .providers.base import Provider
 from .providers import build_providers, merge_findings
+from .providers.signals import DetectionSignals
 
 
 BlockingRunner = Callable[..., Awaitable[Any]]
@@ -201,8 +202,9 @@ class ScanRunner:
     def _detect(self, fetch: FetchResult, mode: str, target: str):
         findings = []
         provider_started = time.perf_counter()
+        signals = DetectionSignals.from_fetch(fetch)
         for provider in self.providers:
-            findings.extend(provider.detect(fetch))
+            findings.extend(provider.detect_with_signals(fetch, signals))
         self.diagnostics.log(
             3,
             f"providers complete: target={target} mode={mode} "

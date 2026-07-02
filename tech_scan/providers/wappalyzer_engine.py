@@ -207,9 +207,12 @@ class _WappalyzerFingerprintProvider(Provider):
         self.expensive_candidate_apps: set[str] = set()
         self._compile_apps()
 
-    def detect(self, fetch: FetchResult) -> list[Finding]:
+    def detect_with_signals(
+        self,
+        fetch: FetchResult,
+        signals: DetectionSignals,
+    ) -> list[Finding]:
         matched: dict[str, Finding] = {}
-        signals = DetectionSignals.from_fetch(fetch)
         context = self._build_match_context(signals)
         candidates = self._candidate_apps(signals, context)
 

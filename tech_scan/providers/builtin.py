@@ -10,12 +10,15 @@ from .signals import DetectionSignals
 class BuiltinProvider(Provider):
     name = "builtin"
 
-    def detect(self, fetch: FetchResult) -> list[Finding]:
+    def detect_with_signals(
+        self,
+        fetch: FetchResult,
+        signals: DetectionSignals,
+    ) -> list[Finding]:
         findings: dict[tuple[str, str], Finding] = {}
-        context = DetectionSignals.from_fetch(fetch)
 
         for rule in RULES:
-            evidence = rule.detect(fetch, context)
+            evidence = rule.detect(fetch, signals)
             if not evidence:
                 continue
 
