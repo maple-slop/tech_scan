@@ -812,6 +812,99 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(by_name["Script Gated"].confidence, 90)
         self.assertIn("wappalyzer js", by_name["Script Gated"].evidence)
 
+    def test_wappalyzergo_script_src_candidates_require_actual_match(self):
+        apps = {
+            f"Unrelated {index}": {
+                "cats": [12],
+                "scriptSrc": [fr"unrelated-{index}\.js"],
+                "js": "UnrelatedRuntime",
+            }
+            for index in range(25)
+        }
+        apps["Target"] = {
+            "cats": [12],
+            "scriptSrc": [r"target\.js\;confidence:75"],
+        }
+        provider = WappalyzerGoProvider({"apps": apps})
+
+        with patch.object(provider, "_detect_app", wraps=provider._detect_app) as detect_mock:
+            detected = provider.detect(make_fetch(body='<script src="/target.js"></script>'))
+
+        considered = {call.args[0].name for call in detect_mock.call_args_list}
+        self.assertEqual(considered, {"Target"})
+        self.assertEqual(names(detected), {"Target"})
+
+    def test_wappalyzergo_script_src_literal_prefilter_skips_regex_misses(self):
+        search_count = 0
+
+        class CountingPattern:
+            def search(self, haystack):
+                nonlocal search_count
+                search_count += 1
+                return None
+
+        with patch.object(
+            wappalyzer_engine,
+            "compile_regex_or_none",
+            return_value=CountingPattern(),
+        ):
+            provider = WappalyzerGoProvider(
+                {
+                    "apps": {
+                        "Unrelated": {
+                            "cats": [12],
+                            "scriptSrc": [r"definitely-absent-library\.js"],
+                        }
+                    }
+                }
+            )
+
+        detected = provider.detect(make_fetch(body='<script src="/target.js"></script>'))
+
+        self.assertEqual(detected, [])
+        self.assertEqual(search_count, 0)
+
+    def test_wappalyzergo_script_src_prefilter_ignores_optional_regex_literals(self):
+        provider = WappalyzerGoProvider(
+            {
+                "apps": {
+                    "C3.js": {
+                        "cats": [59],
+                        "scriptSrc": [
+                            r"c3(?:\.min)?(?:-[a-za-z0-9]{8})?\.js(?:\?ver=((?:\d+\.)+\d+))?"
+                        ],
+                    }
+                }
+            }
+        )
+
+        self.assertEqual(
+            names(provider.detect(make_fetch(body='<script src="/vendor/c3.js"></script>'))),
+            {"C3.js"},
+        )
+
+    def test_wappalyzergo_js_dict_fingerprints_are_not_script_body_regexes(self):
+        provider = WappalyzerGoProvider(
+            {
+                "apps": {
+                    "Runtime Dict": {
+                        "cats": [12],
+                        "js": {"window.RuntimeDict": "RuntimeMarker"},
+                    }
+                }
+            }
+        )
+        fetch = make_fetch_with_resources(
+            resources=[
+                script_resource(
+                    url="https://example.com/app.js",
+                    body="{'window.RuntimeDict': 'RuntimeMarker'}",
+                )
+            ]
+        )
+
+        self.assertEqual(provider.detect(fetch), [])
+
     def test_wappalyzergo_dom_exists_matches_captured_html(self):
         provider = WappalyzerGoProvider(
             {
