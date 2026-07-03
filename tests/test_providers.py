@@ -127,8 +127,27 @@ class ProviderRegexCompileTests(unittest.TestCase):
         self.assertEqual(extract_required_literal(r"chunk-\d+\.js"), "chunk-")
         self.assertEqual(extract_required_literal(r"foo[0-9]+\.js"), "foo")
         self.assertEqual(extract_required_literal(r"<[^>]{1,512}\bwire:"), "wire:")
-        self.assertIsNone(extract_required_literal(r"react(?:\.min)?\.js"))
+        self.assertEqual(extract_required_literal(r"react(?:\.min)?\.js"), "react")
+        self.assertEqual(
+            extract_required_literal(r"c3(?:\.min)?(?:-[a-z0-9]{8})?\.js"),
+            ".js",
+        )
+        self.assertEqual(extract_required_literal(r"foo(?:bar)?baz"), "foo")
+        self.assertEqual(extract_required_literal(r"(?:react|vue)-app"), "-app")
         self.assertIsNone(extract_required_literal(r"foo|bar"))
+        self.assertIsNone(extract_required_literal(r"react|vue"))
+        self.assertIsNone(extract_required_literal(r"(react|vue)"))
+        self.assertIsNone(extract_required_literal(r"(?:react)?"))
+        self.assertIsNone(extract_required_literal(r"foo|bar\.js"))
+        self.assertIsNone(extract_required_literal(r"foo(bar"))
+        self.assertIsNone(extract_required_literal(r"foo[bar"))
+
+    def test_grouped_optional_script_src_exposes_required_literal(self):
+        regex = compile_regex(r"react(?:\.min)?\.js", literal_prefilter=True)
+
+        self.assertEqual(regex.required_literal, "react")
+        self.assertFalse(regex.may_match("/static/vue.min.js"))
+        self.assertTrue(regex.may_match("/static/react.min.js"))
 
     def test_builtin_body_detector_skips_search_when_may_match_is_false(self):
         class CountingPattern:
@@ -1009,6 +1028,7 @@ class ProviderTests(unittest.TestCase):
         )
         compiled = provider.compiled_apps["C3.js"].script_src[0]
         self.assertIsInstance(compiled.regex, LazySearchPattern)
+        self.assertEqual(compiled.regex.required_literal, ".js")
 
     def test_wappalyzergo_js_dict_fingerprints_are_not_script_body_regexes(self):
         provider = WappalyzerGoProvider(

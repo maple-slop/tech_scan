@@ -142,7 +142,7 @@ def extract_required_literal(pattern: str, *, case_sensitive: bool = False) -> s
     literal = extract_literal(pattern, case_sensitive=case_sensitive)
     if literal is not None:
         return literal
-    if not pattern or any(char in pattern for char in "()|"):
+    if not pattern:
         return None
 
     runs: list[str] = []
@@ -150,6 +150,7 @@ def extract_required_literal(pattern: str, *, case_sensitive: bool = False) -> s
     escaped = False
     in_class = False
     in_quantifier = False
+    group_depth = 0
     escapable = set(r".\-_/?:=&%#@+:;,")
 
     def flush() -> None:
@@ -163,6 +164,27 @@ def extract_required_literal(pattern: str, *, case_sensitive: bool = False) -> s
             current.pop()
 
     for ch in pattern:
+        if group_depth:
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\":
+                escaped = True
+                continue
+            if in_class:
+                if ch == "]":
+                    in_class = False
+                continue
+            if ch == "[":
+                in_class = True
+                continue
+            if ch == "(":
+                group_depth += 1
+                continue
+            if ch == ")":
+                group_depth -= 1
+                continue
+            continue
         if in_quantifier:
             if ch == "}":
                 in_quantifier = False
@@ -185,6 +207,14 @@ def extract_required_literal(pattern: str, *, case_sensitive: bool = False) -> s
             flush()
             in_class = True
             continue
+        if ch == "(":
+            flush()
+            group_depth = 1
+            continue
+        if ch == ")":
+            return None
+        if ch == "|":
+            return None
         if ch in ".^$":
             flush()
             continue
@@ -202,7 +232,7 @@ def extract_required_literal(pattern: str, *, case_sensitive: bool = False) -> s
             continue
         flush()
 
-    if escaped or in_class or in_quantifier:
+    if escaped or in_class or in_quantifier or group_depth:
         return None
     flush()
     if not runs:
