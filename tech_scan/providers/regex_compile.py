@@ -4,7 +4,7 @@ import re
 from typing import Protocol, Any
 
 
-@dataclass
+@dataclass(slots=True)
 class SearchText:
     text: str
     _lower: str | None = field(default=None, init=False, repr=False)
@@ -32,7 +32,7 @@ _IGNORECASE = re.I | re.IGNORECASE
 _RE2_ALLOWED_FLAGS = _IGNORECASE | getattr(re, "NOFLAG", 0)
 
 
-@dataclass
+@dataclass(slots=True)
 class LazySearchPattern:
     pattern: str
     flags: int = re.I

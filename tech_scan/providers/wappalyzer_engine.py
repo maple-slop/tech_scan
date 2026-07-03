@@ -65,7 +65,7 @@ WAF_ALLOWLIST = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _CompiledPattern:
     pattern: str
     confidence: int
@@ -109,33 +109,33 @@ class _CompiledPattern:
         return self.pattern.lower() in haystack.lower()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _CompiledKeyedPatterns:
     raw_key: str
     key: str
     patterns: list[_CompiledPattern]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _CompiledDomTest:
     kind: str
     key: str | None
     patterns: list[_CompiledPattern]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _CompiledDomRule:
     selector: str
     tests: list[_CompiledDomTest]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _CompiledImply:
     name: str
     confidence: int
 
 
-@dataclass
+@dataclass(slots=True)
 class _CompiledApp:
     name: str
     dimension: str
@@ -149,7 +149,7 @@ class _CompiledApp:
     implies: list[_CompiledImply] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(slots=True)
 class _ScriptSrcMatch:
     confidence: int = 0
     urls: list[str] = field(default_factory=list)
@@ -157,7 +157,7 @@ class _ScriptSrcMatch:
     bodies: list[SearchText] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(slots=True)
 class _DetectionMatchContext:
     script_src: dict[str, _ScriptSrcMatch] = field(default_factory=dict)
 

@@ -64,7 +64,7 @@ def _same_host_embedded_urls(fetch: FetchResult, url_attrs: list[str]) -> list[s
     return urls
 
 
-@dataclass
+@dataclass(slots=True)
 class DetectionSignals:
     body: str
     body_with_scripts: str

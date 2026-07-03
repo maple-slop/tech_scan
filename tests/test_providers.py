@@ -18,6 +18,7 @@ import tech_scan.providers.wappalyzer_engine as wappalyzer_engine
 import tech_scan.providers.signals as provider_signals
 from tech_scan.providers.regex_compile import (
     LazySearchPattern,
+    SearchText,
     compile_regex,
     extract_literal,
     extract_required_literal,
@@ -56,6 +57,14 @@ def names(findings):
 
 
 class ProviderRegexCompileTests(unittest.TestCase):
+    def test_search_text_is_slotted_and_caches_lowercase(self):
+        text = SearchText("HeLLo")
+
+        self.assertFalse(hasattr(text, "__dict__"))
+        self.assertEqual(text.lower_text, "hello")
+        self.assertEqual(text._lower, "hello")
+        self.assertEqual(text.lower_text, "hello")
+
     def test_compile_regex_uses_re2_when_available(self):
         regex = compile_regex("next")
 
@@ -91,6 +100,7 @@ class ProviderRegexCompileTests(unittest.TestCase):
         regex = compile_regex(r"jquery\.min\.js", literal_prefilter=True)
 
         self.assertIsInstance(regex, LazySearchPattern)
+        self.assertFalse(hasattr(regex, "__dict__"))
         self.assertEqual(regex.required_literal, "jquery.min.js")
         self.assertFalse(regex.may_match("/static/app.js"))
         self.assertTrue(regex.may_match("/static/jquery.min.js"))
@@ -148,6 +158,11 @@ class ProviderRegexCompileTests(unittest.TestCase):
         self.assertEqual(regex.required_literal, "react")
         self.assertFalse(regex.may_match("/static/vue.min.js"))
         self.assertTrue(regex.may_match("/static/react.min.js"))
+
+    def test_detection_signals_are_slotted(self):
+        signals = DetectionSignals.from_fetch(make_fetch(body="<html></html>"))
+
+        self.assertFalse(hasattr(signals, "__dict__"))
 
     def test_builtin_body_detector_skips_search_when_may_match_is_false(self):
         class CountingPattern:
@@ -1002,11 +1017,18 @@ class ProviderTests(unittest.TestCase):
 
         compiled = provider.compiled_apps["Unrelated"].script_src[0]
 
+        self.assertFalse(hasattr(provider.compiled_apps["Unrelated"], "__dict__"))
+        self.assertFalse(hasattr(compiled, "__dict__"))
         self.assertIsInstance(compiled.regex, LazySearchPattern)
         self.assertIsNone(compiled.regex._regex)
         self.assertEqual(provider.detect(make_fetch(body='<script src="/target.js"></script>')), [])
         self.assertIsNone(compiled.regex._regex)
         self.assertEqual(compiled.regex.required_literal, "definitely-absent-library.js")
+
+    def test_wappalyzergo_runtime_match_context_is_slotted(self):
+        context = wappalyzer_engine._DetectionMatchContext()
+
+        self.assertFalse(hasattr(context, "__dict__"))
 
     def test_wappalyzergo_script_src_prefilter_ignores_optional_regex_literals(self):
         provider = WappalyzerGoProvider(
