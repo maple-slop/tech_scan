@@ -11,6 +11,7 @@ from tech_scan.html_extract import (
     extract_url_attrs_from_parser,
 )
 from tech_scan.models import FetchResult, ResourceObservation
+from tech_scan.providers.regex_compile import SearchText
 from tech_scan.url_policy import same_hostname
 
 
@@ -67,6 +68,8 @@ def _same_host_embedded_urls(fetch: FetchResult, url_attrs: list[str]) -> list[s
 class DetectionSignals:
     body: str
     body_with_scripts: str
+    body_search: SearchText
+    body_with_scripts_search: SearchText
     headers: dict[str, str]
     cookies: dict[str, str]
     script_resources: list[ResourceObservation]
@@ -77,6 +80,7 @@ class DetectionSignals:
     meta: dict[str, list[str]]
     script_srcs: list[str]
     script_bodies: list[str]
+    script_body_searches: list[SearchText]
     urls: list[str]
     embedded_urls: list[str]
     _dom_parser: HTMLParser | None = field(default=None, init=False, repr=False)
@@ -85,11 +89,14 @@ class DetectionSignals:
     def from_fetch(cls, fetch: FetchResult) -> "DetectionSignals":
         body = fetch.body or ""
         script_bodies = fetch.script_bodies
+        body_with_scripts = "\n".join([body, *script_bodies])
         parser = _parse_body(body)
         url_attrs = extract_url_attrs_from_parser(parser)
         signals = cls(
             body=body,
-            body_with_scripts="\n".join([body, *script_bodies]),
+            body_with_scripts=body_with_scripts,
+            body_search=SearchText(body),
+            body_with_scripts_search=SearchText(body_with_scripts),
             headers={str(key).lower(): str(value) for key, value in fetch.headers.items()},
             cookies={str(key).lower(): str(value) for key, value in fetch.cookies.items()},
             script_resources=fetch.script_resources,
@@ -104,6 +111,7 @@ class DetectionSignals:
             meta=extract_meta_from_parser(parser),
             script_srcs=fetch.script_srcs or extract_script_srcs_from_parser(parser),
             script_bodies=script_bodies,
+            script_body_searches=[SearchText(body) for body in script_bodies],
             urls=[url for url in [fetch.url, fetch.final_url] if url],
             embedded_urls=_same_host_embedded_urls(fetch, url_attrs),
         )

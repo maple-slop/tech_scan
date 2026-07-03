@@ -13,12 +13,14 @@ from tech_scan.providers import (
 )
 from tech_scan.providers.wappalyzergo import load_vendored_fingerprints
 from tech_scan.providers.signals import DetectionSignals
+from tech_scan.providers.builtin_rules.common import body_detector
 import tech_scan.providers.wappalyzer_engine as wappalyzer_engine
 import tech_scan.providers.signals as provider_signals
 from tech_scan.providers.regex_compile import (
     LazySearchPattern,
     compile_regex,
     extract_literal,
+    extract_required_literal,
     re2,
 )
 
@@ -89,24 +91,26 @@ class ProviderRegexCompileTests(unittest.TestCase):
         regex = compile_regex(r"jquery\.min\.js", literal_prefilter=True)
 
         self.assertIsInstance(regex, LazySearchPattern)
+        self.assertEqual(regex.required_literal, "jquery.min.js")
+        self.assertFalse(regex.may_match("/static/app.js"))
+        self.assertTrue(regex.may_match("/static/jquery.min.js"))
         self.assertIsNone(regex._regex)
-        self.assertIsNone(regex.search("/static/app.js"))
-        self.assertIsNone(regex._regex)
-        self.assertEqual(regex._literal, "jquery.min.js")
         self.assertTrue(regex.search("/static/jquery.min.js"))
+        self.assertIsNotNone(regex._regex)
 
-    def test_literal_search_pattern_skips_regex_compile_entirely(self):
+    def test_required_literal_miss_skips_regex_compile_entirely(self):
         regex = compile_regex(
             r"definitely-absent-marker",
             literal_prefilter=True,
         )
 
         self.assertIsInstance(regex, LazySearchPattern)
+        self.assertEqual(regex.required_literal, "definitely-absent-marker")
         self.assertIsNone(regex._regex)
-        self.assertIsNone(regex.search("<main>different content</main>"))
+        self.assertFalse(regex.may_match("<main>different content</main>"))
         self.assertIsNone(regex._regex)
-        self.assertEqual(regex._literal, "definitely-absent-marker")
         self.assertTrue(regex.search("<script>definitely-absent-marker</script>"))
+        self.assertIsNotNone(regex._regex)
 
     def test_literal_prefilter_is_conservative(self):
         self.assertEqual(extract_literal(r"jquery\.min\.js"), "jquery.min.js")
@@ -116,6 +120,42 @@ class ProviderRegexCompileTests(unittest.TestCase):
         self.assertIsNone(extract_literal(r"foo[0-9]+\.js"))
         self.assertIsNone(extract_literal(r"^/assets/app\.js$"))
         self.assertIsNone(extract_literal(r"chunk-\d+\.js"))
+
+    def test_required_literal_extractor_uses_safe_literal_runs(self):
+        self.assertEqual(extract_required_literal(r"jquery\.min\.js"), "jquery.min.js")
+        self.assertEqual(extract_required_literal(r"data-v-[a-f0-9]+"), "data-v-")
+        self.assertEqual(extract_required_literal(r"chunk-\d+\.js"), "chunk-")
+        self.assertEqual(extract_required_literal(r"foo[0-9]+\.js"), "foo")
+        self.assertEqual(extract_required_literal(r"<[^>]{1,512}\bwire:"), "wire:")
+        self.assertIsNone(extract_required_literal(r"react(?:\.min)?\.js"))
+        self.assertIsNone(extract_required_literal(r"foo|bar"))
+
+    def test_builtin_body_detector_skips_search_when_may_match_is_false(self):
+        class CountingPattern:
+            required_literal = "missing"
+
+            def __init__(self):
+                self.may_match_calls = 0
+                self.search_calls = 0
+
+            def may_match(self, string):
+                self.may_match_calls += 1
+                return False
+
+            def search(self, string):
+                self.search_calls += 1
+                return object()
+
+        regex = CountingPattern()
+        with patch(
+            "tech_scan.providers.builtin_rules.common.compile_regex",
+            return_value=regex,
+        ):
+            detector = body_detector("missing", "body marker")
+
+        self.assertEqual(detector(make_fetch(body="hello"), DetectionSignals.from_fetch(make_fetch(body="hello"))), [])
+        self.assertEqual(regex.may_match_calls, 1)
+        self.assertEqual(regex.search_calls, 0)
 
 
 def make_fetch_with_resources(body="", resources=None, url="https://example.com"):
@@ -947,7 +987,7 @@ class ProviderTests(unittest.TestCase):
         self.assertIsNone(compiled.regex._regex)
         self.assertEqual(provider.detect(make_fetch(body='<script src="/target.js"></script>')), [])
         self.assertIsNone(compiled.regex._regex)
-        self.assertEqual(compiled.regex._literal, "definitely-absent-library.js")
+        self.assertEqual(compiled.regex.required_literal, "definitely-absent-library.js")
 
     def test_wappalyzergo_script_src_prefilter_ignores_optional_regex_literals(self):
         provider = WappalyzerGoProvider(

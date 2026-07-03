@@ -6,7 +6,7 @@ from typing import Callable
 from tech_scan.models import FetchResult, ResourceObservation
 from tech_scan.observations import header_display_name
 
-from ..regex_compile import SearchablePattern, compile_regex
+from ..regex_compile import SearchablePattern, SearchText, compile_regex
 from ..signals import DetectionSignals
 
 
@@ -24,8 +24,14 @@ class Rule:
     detect: Detector
 
 
-def _compile(pattern: str) -> SearchablePattern:
-    return compile_regex(pattern)
+def _compile(pattern: str, *, literal_prefilter: bool = False) -> SearchablePattern:
+    return compile_regex(pattern, literal_prefilter=literal_prefilter)
+
+
+def _matches(regex: SearchablePattern, haystack: str | SearchText) -> bool:
+    if regex.required_literal is not None and not regex.may_match(haystack):
+        return False
+    return bool(regex.search(haystack))
 
 
 def header_detector(header: str, pattern: str) -> Detector:
@@ -81,11 +87,13 @@ def cookie_value_detector(pattern: str, evidence: str) -> Detector:
 
 
 def body_detector(pattern: str, evidence: str, include_scripts: bool = False) -> Detector:
-    regex = _compile(pattern)
+    regex = _compile(pattern, literal_prefilter=True)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
-        haystack = context.body_with_scripts if include_scripts else context.body
-        return [evidence] if regex.search(haystack) else []
+        haystack = (
+            context.body_with_scripts_search if include_scripts else context.body_search
+        )
+        return [evidence] if _matches(regex, haystack) else []
 
     return detect
 
@@ -99,7 +107,7 @@ def _source_url(resource: ResourceObservation) -> str:
 
 
 def script_body_detector(pattern: str, evidence_label: str = "script body") -> Detector:
-    regex = _compile(pattern)
+    regex = _compile(pattern, literal_prefilter=True)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
         return [
@@ -107,14 +115,14 @@ def script_body_detector(pattern: str, evidence_label: str = "script body") -> D
             for resource in context.script_resources
             if _is_successful_resource(resource)
             and resource.body
-            and regex.search(resource.body)
+            and _matches(regex, resource.body)
         ]
 
     return detect
 
 
 def script_url_detector(pattern: str, evidence_label: str = "script url") -> Detector:
-    regex = _compile(pattern)
+    regex = _compile(pattern, literal_prefilter=True)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
         return [
@@ -122,7 +130,7 @@ def script_url_detector(pattern: str, evidence_label: str = "script url") -> Det
             for resource in context.script_resources
             if _is_successful_resource(resource)
             and _source_url(resource)
-            and regex.search(_source_url(resource))
+            and _matches(regex, _source_url(resource))
         ]
 
     return detect
@@ -141,35 +149,39 @@ def any_detector(*detectors: Detector) -> Detector:
 
 
 def global_detector(pattern: str) -> Detector:
-    regex = _compile(pattern)
+    regex = _compile(pattern, literal_prefilter=True)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
         return [
             f"window global: {name}"
             for name in context.browser_globals
-            if regex.search(name)
+            if _matches(regex, name)
         ]
 
     return detect
 
 
 def url_detector(pattern: str, prefix: str = "url") -> Detector:
-    regex = _compile(pattern)
+    regex = _compile(pattern, literal_prefilter=True)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
-        return [f"{prefix}: {url}" for url in context.urls if regex.search(url)]
+        return [
+            f"{prefix}: {url}"
+            for url in context.urls
+            if _matches(regex, url)
+        ]
 
     return detect
 
 
 def embedded_url_detector(pattern: str) -> Detector:
-    regex = _compile(pattern)
+    regex = _compile(pattern, literal_prefilter=True)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
         return [
             f"same-host embedded url: {url}"
             for url in context.embedded_urls
-            if regex.search(url)
+            if _matches(regex, url)
         ]
 
     return detect

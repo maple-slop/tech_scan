@@ -4,8 +4,23 @@ import re
 from typing import Protocol, Any
 
 
+@dataclass
+class SearchText:
+    text: str
+    _lower: str | None = field(default=None, init=False, repr=False)
+
+    @property
+    def lower_text(self) -> str:
+        if self._lower is None:
+            self._lower = self.text.lower()
+        return self._lower
+
+
 class SearchablePattern(Protocol):
-    def search(self, string: str, /) -> object | None: ...
+    required_literal: str | None
+
+    def may_match(self, string: str | SearchText, /) -> bool: ...
+    def search(self, string: str | SearchText, /) -> object | None: ...
 
 
 try:
@@ -13,7 +28,6 @@ try:
 except ImportError:
     re2 = None
 
-_MATCH = object()
 _IGNORECASE = re.I | re.IGNORECASE
 _RE2_ALLOWED_FLAGS = _IGNORECASE | getattr(re, "NOFLAG", 0)
 
@@ -25,33 +39,39 @@ class LazySearchPattern:
     literal_prefilter: bool = False
 
     _regex: Any = field(default=None, init=False)
-    _literal: str | None = field(default=None, init=False)
+    required_literal: str | None = field(default=None, init=False)
     _literal_case_sensitive: bool = field(default=False, init=False)
     _compile_failed: bool = field(default=False, init=False)
 
-    def search(self, string: str, /) -> object | None:
+    def __post_init__(self) -> None:
+        if not self.literal_prefilter:
+            return
+        self._literal_case_sensitive = not bool(self.flags & _IGNORECASE)
+        self.required_literal = extract_required_literal(
+            self.pattern,
+            case_sensitive=self._literal_case_sensitive,
+        )
+
+    def may_match(self, string: str | SearchText, /) -> bool:
+        if self.required_literal is None:
+            return True
+        if isinstance(string, SearchText):
+            haystack = string.text if self._literal_case_sensitive else string.lower_text
+        else:
+            haystack = string if self._literal_case_sensitive else string.lower()
+        return self.required_literal in haystack
+
+    def search(self, string: str | SearchText, /) -> object | None:
         if self._compile_failed:
             return None
-
-        if self._regex is None and self._literal is None:
+        if self._regex is None:
             self._compile()
 
-        if self._literal is not None:
-            haystack = string if self._literal_case_sensitive else string.lower()
-            return _MATCH if self._literal in haystack else None
-
+        if isinstance(string, SearchText):
+            string = string.text
         return self._regex.search(string) if self._regex is not None else None
 
     def _compile(self) -> None:
-        if self.literal_prefilter:
-            self._literal_case_sensitive = not bool(self.flags & _IGNORECASE)
-            self._literal = extract_literal(
-                self.pattern,
-                case_sensitive=self._literal_case_sensitive,
-            )
-            if self._literal is not None:
-                return
-
         self._regex = compile_re2(self.pattern, self.flags) or compile_re(
             self.pattern, self.flags
         )
@@ -116,3 +136,76 @@ def extract_literal(pattern: str, *, case_sensitive: bool = False) -> str | None
 
     s = "".join(literal)
     return s if case_sensitive else s.lower()
+
+
+def extract_required_literal(pattern: str, *, case_sensitive: bool = False) -> str | None:
+    literal = extract_literal(pattern, case_sensitive=case_sensitive)
+    if literal is not None:
+        return literal
+    if not pattern or any(char in pattern for char in "()|"):
+        return None
+
+    runs: list[str] = []
+    current: list[str] = []
+    escaped = False
+    in_class = False
+    in_quantifier = False
+    escapable = set(r".\-_/?:=&%#@+:;,")
+
+    def flush() -> None:
+        nonlocal current
+        if len(current) >= 3:
+            runs.append("".join(current))
+        current = []
+
+    def make_previous_literal_optional() -> None:
+        if current:
+            current.pop()
+
+    for ch in pattern:
+        if in_quantifier:
+            if ch == "}":
+                in_quantifier = False
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            continue
+        if escaped:
+            if ch in escapable:
+                current.append(ch)
+            else:
+                flush()
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == "[":
+            flush()
+            in_class = True
+            continue
+        if ch in ".^$":
+            flush()
+            continue
+        if ch in "*+?":
+            make_previous_literal_optional()
+            flush()
+            continue
+        if ch == "{":
+            make_previous_literal_optional()
+            flush()
+            in_quantifier = True
+            continue
+        if ch.isalnum() or ch in "_-/@:%#&=;,":
+            current.append(ch)
+            continue
+        flush()
+
+    if escaped or in_class or in_quantifier:
+        return None
+    flush()
+    if not runs:
+        return None
+    extracted = max(runs, key=len)
+    return extracted if case_sensitive else extracted.lower()

@@ -17,7 +17,7 @@ from tech_scan.models import (
 )
 
 from .base import Provider
-from .regex_compile import SearchablePattern, compile_regex
+from .regex_compile import SearchablePattern, SearchText, compile_regex
 from .signals import DetectionSignals, node_attributes, node_text
 
 
@@ -97,11 +97,15 @@ class _CompiledPattern:
             regex=regex,
         )
 
-    def matches(self, haystack: str) -> bool:
+    def matches(self, haystack: str | SearchText) -> bool:
         if self.pattern == "":
             return True
         if self.regex is not None:
+            if self.regex.required_literal is not None and not self.regex.may_match(haystack):
+                return False
             return bool(self.regex.search(haystack))
+        if isinstance(haystack, SearchText):
+            haystack = haystack.text
         return self.pattern.lower() in haystack.lower()
 
 
@@ -150,7 +154,7 @@ class _ScriptSrcMatch:
     confidence: int = 0
     urls: list[str] = field(default_factory=list)
     resources: list[ResourceObservation] = field(default_factory=list)
-    bodies: list[str] = field(default_factory=list)
+    bodies: list[SearchText] = field(default_factory=list)
 
 
 @dataclass
@@ -286,7 +290,7 @@ class _WappalyzerFingerprintProvider(Provider):
         self,
         raw_patterns: object,
         *,
-        literal_prefilter: bool = False,
+        literal_prefilter: bool = True,
     ) -> list[_CompiledPattern]:
         if not _is_text_pattern_collection(raw_patterns):
             return []
@@ -384,14 +388,14 @@ class _WappalyzerFingerprintProvider(Provider):
                         continue
                     if resource.url and resource.url in match.urls:
                         match.resources.append(resource)
-                        match.bodies.append(str(resource.body))
+                        match.bodies.append(SearchText(str(resource.body)))
                         continue
                     if resource.url and any(
                         pattern.matches(resource.url)
                         for pattern in app.script_src
                     ):
                         match.resources.append(resource)
-                        match.bodies.append(str(resource.body))
+                        match.bodies.append(SearchText(str(resource.body)))
         return context
 
     def _match_script_src_patterns(
@@ -441,7 +445,7 @@ class _WappalyzerFingerprintProvider(Provider):
             app.cookies, signals.cookies, "wappalyzer cookie", evidence
         ))
         confidence = max(confidence, self._match_text_patterns(
-            app.html, [signals.body], "wappalyzer html", evidence
+            app.html, [signals.body_search], "wappalyzer html", evidence
         ))
         script_src_match = context.script_src.get(app.name)
         if script_src_match is not None:
@@ -480,11 +484,11 @@ class _WappalyzerFingerprintProvider(Provider):
         app: _CompiledApp,
         signals: DetectionSignals,
         context: _DetectionMatchContext,
-    ) -> list[str]:
+    ) -> list[SearchText]:
         if not app.js:
             return []
         if not app.script_src:
-            return signals.script_bodies
+            return signals.script_body_searches
         match = context.script_src.get(app.name)
         if match is None:
             return []
@@ -534,13 +538,17 @@ class _WappalyzerFingerprintProvider(Provider):
     def _match_text_patterns(
         self,
         patterns: list[_CompiledPattern],
-        haystacks: list[str],
+        haystacks: list[str | SearchText],
         evidence_item: str,
         evidence: list[str],
     ) -> int:
         confidence = 0
+        search_haystacks = [
+            haystack if isinstance(haystack, SearchText) else SearchText(haystack)
+            for haystack in haystacks
+        ]
         for pattern in patterns:
-            if any(pattern.matches(haystack) for haystack in haystacks):
+            if any(pattern.matches(haystack) for haystack in search_haystacks):
                 confidence = max(confidence, pattern.confidence)
                 if evidence_item and evidence_item not in evidence:
                     evidence.append(evidence_item)
@@ -549,11 +557,15 @@ class _WappalyzerFingerprintProvider(Provider):
     def _match_raw_text_patterns(
         self,
         patterns: list[_CompiledPattern],
-        haystacks: list[str],
+        haystacks: list[str | SearchText],
     ) -> int:
         confidence = 0
+        search_haystacks = [
+            haystack if isinstance(haystack, SearchText) else SearchText(haystack)
+            for haystack in haystacks
+        ]
         for pattern in patterns:
-            if any(pattern.matches(haystack) for haystack in haystacks):
+            if any(pattern.matches(haystack) for haystack in search_haystacks):
                 confidence = max(confidence, pattern.confidence)
         return confidence
 
