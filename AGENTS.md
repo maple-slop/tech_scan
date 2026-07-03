@@ -83,7 +83,9 @@ Diagnostics:
 - `tech_scan/fetchers/`: requests fetcher, browser fetcher, headers, resource capture, and auto browser fallback heuristic.
 - `tech_scan/cache.py`: SQLite cache store and cacheability policy for fetched observations.
 - `tech_scan/providers/`: builtin rules and vendored `wappalyzergo` fingerprints.
-- `tech_scan/providers/wappalyzer_engine.py`: internal Wappalyzer fingerprint engine used by the vendored `wappalyzergo` provider; not a public provider.
+- `tech_scan/providers/signals.py`: shared per-fetch detection signals. It parses primary HTML once with `selectolax`, exposes meta/script/url/DOM views, and is reused across providers for one scan result.
+- `tech_scan/providers/regex_compile.py`: provider regex wrapper. It lazily compiles with RE2 when possible, falls back to Python `re`, exposes conservative required-literal `may_match()` prechecks, and keeps regex `search()` authoritative.
+- `tech_scan/providers/wappalyzer_engine.py`: internal Wappalyzer fingerprint engine used by the vendored `wappalyzergo` provider; not a public provider. It precompiles fingerprints, indexes cheap signals, supports static DOM checks through `selectolax`, and gates script-body checks through matched `scriptSrc` resources where available.
 - `tech_scan/output.py`: human and JSONL output formatting.
 - `tech_scan/models.py`: fetch observations, resolved observations, scan results, findings, and output cache metadata.
 - `tech_scan/normalize.py`: target expansion from stdin input into concrete HTTP/HTTPS URL candidates.
@@ -162,6 +164,12 @@ Keep builtin rules conservative and evidence-driven. Each finding should include
 
 Builtin may borrow high-signal Wappalyzer-style signatures only when they fit existing dimensions and can produce clear evidence. Keep ambiguous or broad coverage in `wappalyzergo`; do not bulk-import fingerprints or add payment/analytics/auth/ad reporting to builtin.
 
+Provider findings are recomputed from cached fetch observations, but provider instances should be reused across scheduler workers/tasks so Wappalyzer fingerprints and provider regexes are not rebuilt per target. `ScanRunner` builds `DetectionSignals` once per fetched/cached observation and passes the same signals to every provider.
+
+Provider regexes should go through `compile_regex()`, not raw `re.compile()`, unless there is a specific reason. High-volume builtin and Wappalyzer patterns should use `literal_prefilter=True` where safe, then call `may_match()` before `search()`. Required-literal extraction must stay conservative: false negatives are acceptable; false positives that skip a real match are not.
+
+`SearchText`, `LazySearchPattern`, `DetectionSignals`, and Wappalyzer compiled/runtime dataclasses are slotted hot-path objects. Do not attach ad hoc attributes to them; add explicit fields if state is genuinely needed.
+
 Do not add public imports for internal provider or fetcher helper APIs in package `__init__.py` files. Import implementation helpers from their owning modules, such as `tech_scan.url_policy`, `tech_scan.html_extract`, `tech_scan.fetchers.auto`, or `tech_scan.providers.wappalyzer_engine`.
 
 uBlock Origin Lite is vendored under fetcher data for browser mode. Keep its upstream license and attribution beside the extension files, and include it in package-data checks when packaging behavior changes.
@@ -218,6 +226,9 @@ Protect these behaviors with tests when touched:
 - Auto mode does not use browser for small static pages.
 - Same-host redirect restriction.
 - Shared HTML extraction and URL policy helpers remain deterministic.
+- Provider regex prefiltering must not remove detections; compare normalized provider output when changing required-literal extraction, candidate pruning, or Wappalyzer regex handling.
+- `DetectionSignals` should parse primary HTML at most once per fetch observation and be shared across providers in scanner execution.
+- Slotted provider hot-path objects must keep lazy mutation working for cached lowercase text and regex compilation.
 - Browser async concurrency, cleanup of pages/contexts/profiles, and per-target browser context isolation.
 - Proxy routing and TLS verification options.
 - Browser resource capture and default uBlock Origin Lite loading.
