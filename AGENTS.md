@@ -125,6 +125,10 @@ Output includes `scan_mode`, `fetch_mode`, and a nested `cache` object with `pol
 
 Requests mode fetches directly visible `<script src>` resources and links them to the document resource. Third-party scripts are allowed unless blocked by vendored EasyList/EasyPrivacy rules. Keep script fetching bounded and make script failures non-fatal to the main document fetch.
 
+EasyList/EasyPrivacy filtering is a lightweight script URL filter, not a full browser-grade adblock engine. Keep it lazy: do not eagerly compile the full rule set. The adblock hot path checks many simple patterns against tiny URL strings, so prefer adblock-specific literal prechecks plus lazy Python `re`. Do not replace this path with provider `compile_regex()` or RE2 unless a benchmark proves it helps; RE2's per-call overhead is worse for this workload even though it can compile faster. Respect supported rule options enough to avoid broad overblocking from unsupported, domain-scoped, or non-script rules.
+
+Resource decoding must tolerate bad server charsets such as `Content-Type: application/javascript; charset=js`. Validate declared encodings and fall back safely; malformed script resource metadata should not crash the main document scan.
+
 Redirects must stay on the same hostname. This prevents an app that redirects to a third-party SSO provider from being reported as the third-party site.
 
 Fresh fetches run a default-on DNS/TCP sanity check before requests or browser mode. Bare domains expand to `http://` and `https://` scans; each concrete URL checks its explicit port when present, otherwise `80` for HTTP or `443` for HTTPS. Cache hits bypass this check. Cache server/target-side sanity negatives such as `no-open-port`, `dns-error`, and `invalid-port`; `--cache refresh` is the way to force a recheck before TTL expiry.
@@ -167,6 +171,8 @@ Builtin may borrow high-signal Wappalyzer-style signatures only when they fit ex
 Provider findings are recomputed from cached fetch observations, but provider instances should be reused across scheduler workers/tasks so Wappalyzer fingerprints and provider regexes are not rebuilt per target. `ScanRunner` builds `DetectionSignals` once per fetched/cached observation and passes the same signals to every provider.
 
 Provider regexes should go through `compile_regex()`, not raw `re.compile()`, unless there is a specific reason. High-volume builtin and Wappalyzer patterns should use `literal_prefilter=True` where safe, then call `may_match()` before `search()`. Required-literal extraction must stay conservative: false negatives are acceptable; false positives that skip a real match are not.
+
+RE2 is useful for provider matching because providers run fewer regexes over potentially large HTML and JavaScript bodies, where predictable linear scans and C++ execution can offset Python extension call overhead. Do not generalize that to every regex use in the project: many regexes over tiny strings, such as adblock URL checks, are usually faster with literal prechecks and lazy Python `re`.
 
 `SearchText`, `LazySearchPattern`, `DetectionSignals`, and Wappalyzer compiled/runtime dataclasses are slotted hot-path objects. Do not attach ad hoc attributes to them; add explicit fields if state is genuinely needed.
 
