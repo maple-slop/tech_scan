@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import io
 import unittest
 from pathlib import Path
@@ -7,7 +8,12 @@ from unittest.mock import patch
 
 from tech_scan.diagnostics import Diagnostics
 from tech_scan.models import FetchResult, Finding, ResourceObservation
-from tech_scan.scanner import ScanRunner, scan_input, scan_target as scan_concrete_target
+from tech_scan.scanner import (
+    ScanRunner,
+    run_blocking_in_thread,
+    scan_input,
+    scan_target as scan_concrete_target,
+)
 from tech_scan.sanity import SanityResult
 
 
@@ -144,6 +150,13 @@ class CliCacheTests(unittest.TestCase):
         self.assertEqual(len(findings), 2)
         self.assertIs(providers[0].signals_seen[0], signals)
         self.assertIs(providers[1].signals_seen[0], signals)
+
+    def test_async_blocking_runner_avoids_default_asyncio_executor(self):
+        async def run():
+            with patch("asyncio.to_thread", side_effect=AssertionError("default executor path")):
+                return await run_blocking_in_thread(lambda value: value + 1, 41)
+
+        self.assertEqual(asyncio.run(run()), 42)
 
     def test_scan_input_preserves_concrete_url_when_http_redirects_to_https(self):
         with TemporaryDirectory() as tmpdir:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import queue
+import threading
 import time
 from typing import Any, Awaitable, Callable
 
@@ -37,7 +39,33 @@ ResultEmitter = Callable[[ScanResult], None]
 
 
 async def run_blocking_in_thread(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    return await asyncio.to_thread(func, *args, **kwargs)
+    result_queue: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
+
+    def run() -> None:
+        try:
+            result = func(*args, **kwargs)
+        except BaseException as exc:
+            result_queue.put((False, exc))
+        else:
+            result_queue.put((True, result))
+
+    thread = threading.Thread(
+        target=run,
+        name=f"tech-scan-blocking-{getattr(func, '__name__', 'call')}",
+        daemon=True,
+    )
+    thread.start()
+    # Avoid asyncio's default executor path; threaded DNS can strand its Future in
+    # restricted runtimes even after the worker returns.
+    while True:
+        try:
+            ok, value = result_queue.get_nowait()
+        except queue.Empty:
+            await asyncio.sleep(0.01)
+            continue
+        if ok:
+            return value
+        raise value
 
 
 async def run_blocking_direct(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
