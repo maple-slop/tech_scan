@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 from collections.abc import Mapping
 
 from tech_scan.models import ResourceObservation
@@ -24,11 +25,15 @@ def limited_text_from_bytes_or_text(
     encoding: str | None = None,
     max_bytes: int | None = None,
 ) -> str:
+    try:
+        codec = codecs.lookup(encoding or "utf-8").name
+    except LookupError:
+        codec = "utf-8"
     if content is None:
-        content = (text or "").encode(encoding or "utf-8", errors="replace")
+        content = (text or "").encode(codec, errors="replace")
     if max_bytes is not None and len(content) > max_bytes:
         content = content[:max_bytes]
-    return content.decode(encoding or "utf-8", errors="replace")
+    return content.decode(codec, errors="replace")
 
 
 def make_resource(

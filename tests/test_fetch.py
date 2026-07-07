@@ -24,6 +24,7 @@ from tech_scan.fetchers.browser import (
     ubol_extension_path,
 )
 from tech_scan.fetchers.requests import fetch_requests
+from tech_scan.fetchers.resources import limited_text_from_bytes_or_text
 from selectolax.parser import HTMLParser
 
 from tech_scan.html_extract import (
@@ -377,6 +378,16 @@ class FetchTests(unittest.TestCase):
 
         self.assertEqual(session.kwargs[0]["headers"]["Accept-Encoding"], "gzip, deflate")
         self.assertNotIn("br", session.kwargs[0]["headers"]["Accept-Encoding"])
+
+    def test_resource_text_decode_falls_back_for_invalid_encoding(self):
+        self.assertEqual(
+            limited_text_from_bytes_or_text(b"console.log('ok')", encoding="js"),
+            "console.log('ok')",
+        )
+        self.assertEqual(
+            limited_text_from_bytes_or_text(None, text="console.log('ok')", encoding="js"),
+            "console.log('ok')",
+        )
 
     def test_requests_insecure_disables_tls_verification(self):
         session = FakeSession([FakeResponse("https://example.com", 200, {}, "ok")])
