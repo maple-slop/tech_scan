@@ -15,7 +15,7 @@ from unittest.mock import patch
 from urllib3.exceptions import InsecureRequestWarning
 
 from tech_scan.diagnostics import Diagnostics
-from tech_scan.fetchers.adblock import is_blocked_script_url
+from tech_scan.fetchers.adblock import LazyAdblockRule, _rule_to_regex_source, is_blocked_script_url
 from tech_scan.fetchers.auto import browser_fallback_reason
 from tech_scan.fetchers.browser import (
     AsyncBrowserPool,
@@ -245,6 +245,25 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(is_blocked_script_url("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"))
         self.assertFalse(is_blocked_script_url("https://example.com/static/app.js"))
 
+    def test_vendored_adblock_ignores_unsupported_optioned_rule(self):
+        self.assertFalse(
+            is_blocked_script_url(
+                "https://static.zdassets.com/ekr/snippet.js?key=abc",
+                "https://web-d.stargate.ignite.realestate.com.au/",
+            )
+        )
+
+    def test_vendored_adblock_respects_third_party_script_rules(self):
+        parsed = _rule_to_regex_source("||ads.example.test/ad.js$script,third-party")
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        source, required_literal, third_party_only, first_party_only = parsed
+        rule = LazyAdblockRule(source, required_literal, third_party_only, first_party_only)
+        url = "https://ads.example.test/ad.js"
+
+        self.assertTrue(rule.matches(url, "https://example.com/"))
+        self.assertFalse(rule.matches(url, "https://ads.example.test/"))
+
     def test_same_hostname_ignores_scheme_but_not_host(self):
         self.assertTrue(same_hostname("https://example.com", "http://example.com/path"))
         self.assertFalse(same_hostname("https://example.com", "https://www.example.com"))
@@ -408,13 +427,10 @@ class FetchTests(unittest.TestCase):
             with patch("tech_scan.fetchers.requests.is_blocked_script_url", return_value=False):
                 result = fetch_requests("example.com", "https://example.com/app", 5, None)
 
+        self.assertEqual(session.urls[0], "https://example.com/app")
         self.assertEqual(
-            session.urls,
-            [
-                "https://example.com/app",
-                "https://example.com/static/app.js",
-                "https://cdn.example.net/lib.js",
-            ],
+            set(session.urls[1:]),
+            {"https://example.com/static/app.js", "https://cdn.example.net/lib.js"},
         )
         self.assertEqual(result.primary_resource.kind, "document")
         self.assertEqual([resource.kind for resource in result.resources], ["document", "script", "script"])
@@ -423,6 +439,44 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(
             result.script_srcs,
             ["https://example.com/static/app.js", "https://cdn.example.net/lib.js"],
+        )
+
+    def test_requests_fetches_script_subresources_concurrently(self):
+        active = 0
+        max_active = 0
+        lock = threading.Lock()
+
+        class SlowScriptSession:
+            def get(self, url, **kwargs):
+                nonlocal active, max_active
+                if url == "https://example.com/app":
+                    return FakeResponse(
+                        url,
+                        200,
+                        {},
+                        "".join(
+                            f'<script src="/static/{index}.js"></script>'
+                            for index in range(4)
+                        ),
+                    )
+                with lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                try:
+                    time.sleep(0.05)
+                    return FakeResponse(url, 200, {}, f"script {url}")
+                finally:
+                    with lock:
+                        active -= 1
+
+        with patch("tech_scan.fetchers.requests.requests.Session", side_effect=SlowScriptSession):
+            with patch("tech_scan.fetchers.requests.is_blocked_script_url", return_value=False):
+                result = fetch_requests("example.com", "https://example.com/app", 5, None)
+
+        self.assertGreater(max_active, 1)
+        self.assertEqual(
+            [resource.url for resource in result.script_resources],
+            [f"https://example.com/static/{index}.js" for index in range(4)],
         )
 
     def test_requests_passes_proxy_and_tls_options_to_script_fetches(self):
@@ -509,7 +563,7 @@ class FetchTests(unittest.TestCase):
             ]
         )
 
-        def blocked(url):
+        def blocked(url, document_url=None):
             return "/ads/" in url
 
         with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
@@ -984,7 +1038,8 @@ class FetchTests(unittest.TestCase):
             mode="requests",
         )
 
-        self.assertIsNotNone(browser_fallback_reason(fetch, findings_count=1))
+        self.assertIsNotNone(browser_fallback_reason(fetch, findings_count=0))
+        self.assertIsNone(browser_fallback_reason(fetch, findings_count=1))
 
     def test_auto_retries_sparse_spa_shell_without_findings(self):
         fetch = FetchResult(

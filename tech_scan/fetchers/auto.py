@@ -139,7 +139,7 @@ def browser_fallback_reason(fetch: FetchResult, findings_count: int) -> str | No
     body = fetch.body.strip()
     if cdn_waf_signal and looks_cdn_waf_challenge(fetch):
         return "cdn-waf-challenge"
-    if looks_js_required(body):
+    if findings_count == 0 and looks_js_required(body):
         return "javascript-required"
     if findings_count == 0 and looks_spa_shell(body, fetch.script_srcs):
         return "spa-shell-without-findings"

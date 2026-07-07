@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import warnings
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from urllib.parse import urljoin
 
@@ -24,6 +25,7 @@ from .resources import (
 
 MAX_SCRIPT_RESOURCES = 25
 MAX_SCRIPT_BODY_BYTES = 1024 * 1024
+MAX_SCRIPT_FETCH_WORKERS = 8
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,87 @@ def _resource_from_response(
     )
 
 
+def _script_resource_from_url(
+    index: int,
+    document_id: str,
+    script_url: str,
+    timeout: float,
+    proxies: dict[str, str] | None,
+    request_kwargs: dict[str, object],
+    diagnostics: Diagnostics | None = None,
+) -> ResourceObservation:
+    resource_id = f"script:{index}"
+    session = requests.Session()
+    try:
+        if diagnostics:
+            diagnostics.log(3, f"requests script fetch start: {script_url}")
+        script_fetch = _get_with_same_host_redirects(
+            session,
+            script_url,
+            timeout,
+            proxies,
+            request_kwargs,
+            diagnostics,
+        )
+        script_response = script_fetch.response
+        resource = _resource_from_response(
+            resource_id,
+            "script",
+            script_url,
+            script_response,
+            parent_id=document_id,
+            max_body_bytes=MAX_SCRIPT_BODY_BYTES,
+        )
+        if diagnostics:
+            diagnostics.log(3, f"requests script fetch end: {script_url}")
+        return resource
+    except requests.RequestException as exc:
+        if diagnostics:
+            diagnostics.exception(2, f"requests script fetch failed: {script_url}", exc)
+        return make_error_resource(
+            resource_id=resource_id,
+            kind="script",
+            url=script_url,
+            error=short_exception(exc),
+            parent_id=document_id,
+        )
+
+
+def _fetch_script_resources(
+    document_id: str,
+    script_urls: list[tuple[int, str]],
+    timeout: float,
+    proxies: dict[str, str] | None,
+    request_kwargs: dict[str, object],
+    diagnostics: Diagnostics | None = None,
+) -> list[ResourceObservation]:
+    if not script_urls:
+        return []
+    worker_count = min(MAX_SCRIPT_FETCH_WORKERS, len(script_urls))
+    resources_by_index: dict[int, ResourceObservation] = {}
+    with ThreadPoolExecutor(
+        max_workers=worker_count,
+        thread_name_prefix="tech-scan-script",
+    ) as executor:
+        futures = {
+            executor.submit(
+                _script_resource_from_url,
+                index,
+                document_id,
+                script_url,
+                timeout,
+                proxies,
+                request_kwargs,
+                diagnostics,
+            ): index
+            for index, script_url in script_urls
+        }
+        for future in as_completed(futures):
+            index = futures[future]
+            resources_by_index[index] = future.result()
+    return [resources_by_index[index] for index, _ in script_urls]
+
+
 def fetch_requests(
     target_input: str,
     url: str,
@@ -166,49 +249,24 @@ def fetch_requests(
         script_srcs = extract_script_srcs(body)
         resources = [*redirect_fetch.redirects, document]
         base_url = response.url or url
+        script_urls: list[tuple[int, str]] = []
         for index, src in enumerate(script_srcs[:MAX_SCRIPT_RESOURCES]):
             script_url = urljoin(base_url, src)
-            if is_blocked_script_url(script_url):
+            if is_blocked_script_url(script_url, base_url):
                 if diagnostics:
                     diagnostics.log(3, f"requests script skipped by adblock: {script_url}")
                 continue
-            resource_id = f"script:{index}"
-            try:
-                if diagnostics:
-                    diagnostics.log(3, f"requests script fetch start: {script_url}")
-                script_fetch = _get_with_same_host_redirects(
-                    session,
-                    script_url,
-                    timeout,
-                    proxies,
-                    request_kwargs,
-                    diagnostics,
-                )
-                script_response = script_fetch.response
-                resources.append(
-                    _resource_from_response(
-                        resource_id,
-                        "script",
-                        script_url,
-                        script_response,
-                        parent_id=document.id,
-                        max_body_bytes=MAX_SCRIPT_BODY_BYTES,
-                    )
-                )
-                if diagnostics:
-                    diagnostics.log(3, f"requests script fetch end: {script_url}")
-            except requests.RequestException as exc:
-                if diagnostics:
-                    diagnostics.exception(2, f"requests script fetch failed: {script_url}", exc)
-                resources.append(
-                    make_error_resource(
-                        resource_id=resource_id,
-                        kind="script",
-                        url=script_url,
-                        error=short_exception(exc),
-                        parent_id=document.id,
-                    )
-                )
+            script_urls.append((index, script_url))
+        resources.extend(
+            _fetch_script_resources(
+                document.id,
+                script_urls,
+                timeout,
+                proxies,
+                request_kwargs,
+                diagnostics,
+            )
+        )
         return FetchResult(
             input=target_input,
             url=document.url,
