@@ -4,14 +4,7 @@
   "type": "block"
  },
  "condition": {
-  "initiatorDomains": [
-   "trafictube.ro"
-  ],
-  "regexFilter": "trafictube\\.ro\\/[a-zA-Z0-9=,.?&]+$",
-  "resourceTypes": [
-   "image",
-   "script"
-  ]
+  "regexFilter": "sitefilme\\.com\\/.*.js\\?\\d+"
  },
  "id": 1,
  "priority": 10

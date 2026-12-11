@@ -34,38 +34,43 @@
    "ads.xl.pt",
    "adspublicidades.agency",
    "adsroute.com",
+   "adstag0102.xyz",
    "adv.r7.com",
    "adw.sapo.pt",
    "adzep.io",
    "adzonestatic.com",
    "ak-ads-ns.prisasd.com",
    "analytic.337.com",
+   "antiadblockguard.com",
    "anunciospatrocinados.com",
+   "azureedge-global-fastly-cloudfront-ondigitalocean-stackpathcdn.buzz",
    "banners.emol.com",
    "banners.inforchannel.com.br",
    "banners.todoconsolas.com",
+   "bivogrvfyoj.in",
    "bowedcounty.com",
    "bserver.gp-guia.net",
    "byfoongusor.com",
    "cdn-4k-webp.site",
    "ceremonyjogglecling.com",
+   "chorumebbbbgoza.xyz",
    "classic-bonus.com",
    "clicks.abril.com.br",
    "comprargratis.com.br",
    "compras.periodistadigital.com",
    "crummydevioussucculent.com",
-   "eru5tdmbuwxm.com",
+   "e-afiliacao.estadao.com.br",
    "estadisticas.lanacion.com.ar",
    "estaticos.soitu.es",
    "flogs.orange.es",
    "gyh1lh20owj.ru",
    "hilariouszinc.com",
    "impreso.elfinanciero.com.mx",
-   "jogoforte.com",
    "landings.hopghpfa.com",
    "landings.zcoptry.com",
    "mathilde-ads.com",
    "navdmp.com",
+   "otzads.net",
    "p.lasexta.com",
    "parceria.americanas.com.br",
    "ppi.terra.com.br",
@@ -73,9 +78,9 @@
    "publi.atresmediapublicidad.com",
    "publi.elliberal.com.ar",
    "publicidad.net",
-   "publipagos.com",
    "publyads.jstag.space",
    "pubs.xl.pt",
+   "smartads.estadao.com.br",
    "softclick.com.br",
    "solution911.com",
    "stats.folha.com.br",
@@ -100,6 +105,22 @@
   ]
  },
  "id": 1,
+ "priority": 29
+},
+{
+ "action": {
+  "redirect": {
+   "regexSubstitution": "/strictblock.html#\\0"
+  },
+  "type": "redirect"
+ },
+ "condition": {
+  "regexFilter": "^[^:]+:\\/\\/([^:/]+\\.)?cuevana\\.fm\\/register.*",
+  "resourceTypes": [
+   "main_frame"
+  ]
+ },
+ "id": 2,
  "priority": 29
 }
 ]

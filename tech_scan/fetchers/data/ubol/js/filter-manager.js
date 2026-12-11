@@ -29,17 +29,19 @@ import {
 
 import {
     intersectHostnameIters,
-    isScriptlet,
     matchesFromHostnames,
     subtractHostnameIters,
 } from './utils.js';
 
-import { ubolErr } from './debug.js';
+import {
+    ubolErr,
+    ubolLog,
+} from './debug.js';
 
 /******************************************************************************/
 
 const isProcedural = a => a.startsWith('{');
-const isCSS = a => isProcedural(a) === false && isScriptlet(a) === false;
+const isCSS = a => isProcedural(a) === false;
 
 /******************************************************************************/
 
@@ -116,6 +118,38 @@ export async function getAllCustomFilters() {
 
 /******************************************************************************/
 
+export async function moveManagedCustomScriptlets() {
+    const customFilters = await getAllCustomFilters();
+    const scriptletFilters = [];
+    const promises = [];
+    for ( const [ hn, beforeSelectors ] of customFilters ) {
+        const afterSelectors = [];
+        for ( const selector of beforeSelectors ) {
+            if ( selector.startsWith('+js') ) {
+                scriptletFilters.push(`${hn}##${selector}`);
+            } else {
+                afterSelectors.push(selector);
+            }
+        }
+        if ( afterSelectors.length ) {
+            promises.push(localWrite(`site.${hn}`, afterSelectors));
+        } else {
+            promises.push(localRemove(`site.${hn}`));
+        }
+    }
+    if ( scriptletFilters.length ) {
+        const sandboxFilters = await localRead('sandboxFilters') ?? '';
+        if ( sandboxFilters !== '' ) {
+            scriptletFilters.push('', sandboxFilters);
+        }
+        promises.push(localWrite('sandboxFilters', scriptletFilters.join('\n')));
+    }
+    await Promise.all(promises);
+    return scriptletFilters.length !== 0;
+}
+
+/******************************************************************************/
+
 export function startCustomFilters(tabId, frameId) {
     return browser.scripting.executeScript({
         files: [ '/js/scripting/css-user.js' ],
@@ -123,7 +157,7 @@ export function startCustomFilters(tabId, frameId) {
         injectImmediately: true,
     }).catch(reason => {
         ubolErr(`startCustomFilters/${reason}`);
-    })
+    });
 }
 
 export function terminateCustomFilters(tabId, frameId) {
@@ -133,7 +167,7 @@ export function terminateCustomFilters(tabId, frameId) {
         injectImmediately: true,
     }).catch(reason => {
         ubolErr(`terminateCustomFilters/${reason}`);
-    })
+    });
 }
 
 /******************************************************************************/
@@ -150,7 +184,7 @@ export async function injectCustomFilters(tabId, frameId, hostname) {
                 origin: 'USER',
                 target: { tabId, frameIds: [ frameId ] },
             }).catch(reason => {
-                ubolErr(`injectCustomFilters/insertCSS/${reason}`);
+                ubolLog(`injectCustomFilters/insertCSS/${reason}`);
             })
         );
     }
@@ -165,7 +199,7 @@ export async function injectCustomFilters(tabId, frameId, hostname) {
                 target: { tabId, frameIds: [ frameId ] },
                 injectImmediately: true,
             }).catch(reason => {
-                ubolErr(`injectCustomFilters/executeScript/${reason}`);
+                ubolLog(`injectCustomFilters/executeScript/${reason}`);
             })
         );
     }
@@ -287,5 +321,5 @@ export function setSandboxFilters(text = '') {
     text = text.trim();
     return text !== ''
         ? localWrite('sandboxFilters', text)
-        : localRemove('sandboxFilters')
+        : localRemove('sandboxFilters');
 }

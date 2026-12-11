@@ -7,6 +7,7 @@
   "initiatorDomains": [
    "alekuriren.se",
    "branschaktuellt.se",
+   "cannabisifokus.se",
    "densistavilan.se",
    "skanesport.se",
    "svenskamagasinet.nu",
@@ -19,6 +20,54 @@
   ]
  },
  "id": 1,
+ "priority": 10
+},
+{
+ "action": {
+  "type": "block"
+ },
+ "condition": {
+  "initiatorDomains": [
+   "teknikgeek.se"
+  ],
+  "regexFilter": "https?:\\/\\/(www\\.)?teknikgeek\\.se\\/[A-Za-z0-9]+\\.js",
+  "resourceTypes": [
+   "script"
+  ]
+ },
+ "id": 2,
+ "priority": 10
+},
+{
+ "action": {
+  "type": "block"
+ },
+ "condition": {
+  "initiatorDomains": [
+   "tranakampsport.se"
+  ],
+  "regexFilter": "https?:\\/\\/(www\\.)?tranakampsport\\.se\\/[^\\/]+\\/[^\\/]+\\/?$",
+  "resourceTypes": [
+   "script"
+  ]
+ },
+ "id": 3,
+ "priority": 10
+},
+{
+ "action": {
+  "type": "block"
+ },
+ "condition": {
+  "initiatorDomains": [
+   "reseguiden.se"
+  ],
+  "regexFilter": "https?:\\/\\/(www\\.)?reseguiden\\.se\\/[A-Za-z0-9]+\\.js",
+  "resourceTypes": [
+   "script"
+  ]
+ },
+ "id": 4,
  "priority": 10
 }
 ]

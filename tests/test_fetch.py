@@ -1,4 +1,5 @@
 import asyncio
+import json
 import shutil
 import io
 import socket
@@ -24,6 +25,7 @@ from tech_scan.fetchers.adblock import (
 from tech_scan.fetchers.auto import browser_fallback_reason
 from tech_scan.fetchers.browser import (
     AsyncBrowserPool,
+    UBOL_VERSION,
     browser_extension_identity,
     chromium_executable_path,
     ubol_extension_path,
@@ -1977,9 +1979,14 @@ class FetchTests(unittest.TestCase):
         )
 
     def test_ubol_package_data_is_available(self):
+        extension_dir = Path(ubol_extension_path())
+        manifest = json.loads(
+            (extension_dir / "manifest.json").read_text(encoding="utf-8")
+        )
         self.assertTrue(ubol_extension_path().endswith("tech_scan/fetchers/data/ubol"))
+        self.assertEqual(manifest["version"], UBOL_VERSION)
         self.assertEqual(
-            browser_extension_identity(True), "extension:ubol:2026.628.2035"
+            browser_extension_identity(True), "extension:ubol:2026.1210.1510"
         )
         self.assertEqual(browser_extension_identity(False), "extension:none")
 

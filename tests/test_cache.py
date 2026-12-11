@@ -510,7 +510,7 @@ class CacheTests(unittest.TestCase):
                     "browser",
                     None,
                     make_fetch("browser"),
-                    "default|extension:ubol:2026.628.2035",
+                    "default|extension:ubol:2026.1210.1510",
                 )
 
                 self.assertIsNone(
@@ -528,7 +528,7 @@ class CacheTests(unittest.TestCase):
                         "browser",
                         None,
                         86400,
-                        "default|extension:ubol:2026.628.2035",
+                        "default|extension:ubol:2026.1210.1510",
                     )
                 )
 
