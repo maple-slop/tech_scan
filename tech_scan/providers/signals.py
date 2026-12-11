@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from urllib.parse import urljoin
 
 from selectolax.parser import HTMLParser
 
@@ -12,7 +11,7 @@ from tech_scan.html_extract import (
 )
 from tech_scan.models import FetchResult, ResourceObservation
 from tech_scan.providers.regex_compile import SearchText
-from tech_scan.url_policy import same_hostname
+from tech_scan.url_policy import safe_urljoin, same_hostname
 
 
 def _parse_body(body: str) -> HTMLParser | None:
@@ -60,8 +59,8 @@ def _same_host_embedded_urls(fetch: FetchResult, url_attrs: list[str]) -> list[s
             ("mailto:", "tel:", "javascript:", "#")
         ):
             continue
-        absolute = urljoin(base_url, candidate)
-        if not same_hostname(base_url, absolute):
+        absolute = safe_urljoin(base_url, candidate)
+        if not absolute or not same_hostname(base_url, absolute):
             continue
         if absolute not in seen:
             seen.add(absolute)
@@ -100,7 +99,9 @@ def _resolved_script_urls(
     for src in script_srcs:
         if not src or src.startswith(("data:", "javascript:")):
             continue
-        resolved = urljoin(base_url, src) if base_url else src
+        resolved = safe_urljoin(base_url, src) if base_url else src
+        if not resolved:
+            continue
         if src in failed_urls or resolved in failed_urls:
             continue
         if src in seen_urls or resolved in seen_urls:

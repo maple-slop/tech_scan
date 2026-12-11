@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from .cache import DEFAULT_CACHE_TTL, default_db_path
 from .cli_config import ca_bundle_env_default
@@ -210,6 +212,30 @@ def print_result(result: ScanResult, output: str, color: bool) -> None:
         print(flush=True)
 
 
+def _read_stdin_targets(stream: Any, diagnostics: Diagnostics) -> list[str]:
+    targets: list[str] = []
+    if isinstance(stream, io.TextIOBase) and hasattr(stream, "buffer"):
+        for raw_line in stream.buffer:
+            try:
+                line = raw_line.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                diagnostics.log(
+                    0,
+                    f"warning: skipping invalid UTF-8 input line {raw_line!r}: {exc}",
+                )
+                continue
+            target = line.strip()
+            if target:
+                targets.append(target)
+        return targets
+
+    for line in stream:
+        target = line.strip()
+        if target:
+            targets.append(target)
+    return targets
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     args._diagnostics = Diagnostics(args.verbosity)
@@ -244,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
 
-    targets = [line.strip() for line in sys.stdin if line.strip()]
+    targets = _read_stdin_targets(sys.stdin, args._diagnostics)
     needs_async_browser_scheduler = (
         args.mode in {"browser", "auto"} and args.cache != "only"
     )

@@ -83,14 +83,6 @@ class CacheInfo:
     created_at: int | None = None
     updated_at: int | None = None
 
-    @classmethod
-    def not_applicable(cls, policy: str) -> "CacheInfo":
-        return cls(
-            policy=policy,
-            lookup="not_applicable",
-            write="not_attempted",
-        )
-
     def to_json(self) -> dict[str, Any]:
         return {
             "policy": self.policy,
@@ -248,29 +240,6 @@ class ScanResult:
     observations: list[Observation]
     technologies: list[TechnologyResult]
     error: str | None
-
-    @classmethod
-    def validation_error(
-        cls,
-        raw_target: str,
-        mode: str,
-        provider_names: list[str],
-        error: str,
-        cache_policy: str = "use",
-    ) -> "ScanResult":
-        return cls(
-            input=raw_target,
-            url=None,
-            final_url=None,
-            status=None,
-            scan_mode=mode,
-            fetch_mode=None,
-            providers=list(provider_names),
-            cache=CacheInfo.not_applicable(cache_policy),
-            observations=[],
-            technologies=[],
-            error=error,
-        )
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> "ScanResult":

@@ -4,7 +4,6 @@ import argparse
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlparse
 
 from .cache import CacheStore, cache_disposition
 from .cli_config import fetch_identity, requests_verify
@@ -18,7 +17,7 @@ from .models import (
     ResourceObservation,
 )
 from .sanity import check_target_ports
-from .url_policy import same_hostname
+from .url_policy import safe_urlparse, same_hostname
 
 
 BlockingRunner = Callable[..., Awaitable[Any]]
@@ -29,8 +28,8 @@ def _redirect_alias_targets(source_url: str, fetch: FetchObservation) -> list[st
     for resource in fetch.resources:
         if resource.kind != "redirect" or not resource.final_url:
             continue
-        parsed = urlparse(resource.final_url)
-        if parsed.scheme not in {"http", "https"}:
+        parsed = safe_urlparse(resource.final_url)
+        if parsed is None or parsed.scheme not in {"http", "https"}:
             continue
         if resource.final_url == source_url:
             continue

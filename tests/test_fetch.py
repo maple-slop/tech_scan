@@ -292,6 +292,32 @@ class FetchTests(unittest.TestCase):
             "https://example.com/login",
         )
 
+    def test_fetch_requests_and_signals_tolerate_malformed_embedded_urls(self):
+        response = FakeResponse(
+            "https://example.com/",
+            status_code=200,
+            headers={"Location": "http://a["},
+            text='<script src="http://a["></script><a href="http://b[">x</a>',
+        )
+
+        class FakeSession:
+            def get(self, url, **kwargs):
+                return response
+
+        with patch("tech_scan.fetchers.requests.requests.Session", return_value=FakeSession()):
+            fetched = fetch_requests("https://example.com", "https://example.com", 5, None)
+
+        self.assertEqual(fetched.status, 200)
+        self.assertIsNone(fetched.error)
+        self.assertEqual(fetched.script_srcs, [])
+        self.assertTrue(is_blocked_script_url("http://a[", "https://example.com"))
+
+        from tech_scan.providers.signals import DetectionSignals
+
+        signals = DetectionSignals.from_fetch(fetched)
+        self.assertEqual(signals.embedded_urls, [])
+        self.assertEqual(signals.script_urls, [])
+
     def test_shared_html_extractors_handle_scripts_meta_and_urls(self):
         body = (
             '<meta name="csrf-token" content="abc">'

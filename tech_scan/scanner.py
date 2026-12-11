@@ -116,16 +116,11 @@ class ScanRunner:
         try:
             candidates = expand_targets(raw_target)
         except ValueError as exc:
-            result = ScanResult.validation_error(
-                raw_target,
-                self.args.mode,
-                self.provider_names,
-                str(exc),
-                cache_policy=getattr(self.args, "cache", "use"),
+            self.diagnostics.log(
+                0,
+                f"warning: skipping invalid target {raw_target!r}: {exc}",
             )
-            if emit_result:
-                emit_result(result)
-            return [result]
+            return []
 
         results = []
         for candidate in candidates:

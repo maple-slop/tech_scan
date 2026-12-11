@@ -3,7 +3,6 @@ from __future__ import annotations
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from urllib.parse import urljoin
 
 import requests
 from urllib3.exceptions import InsecureRequestWarning
@@ -11,7 +10,7 @@ from urllib3.exceptions import InsecureRequestWarning
 from tech_scan.diagnostics import Diagnostics, exception_with_traceback, short_exception
 from tech_scan.html_extract import extract_script_srcs
 from tech_scan.models import FetchResult, ResourceObservation
-from tech_scan.url_policy import redirect_target, same_hostname
+from tech_scan.url_policy import redirect_target, safe_urljoin, same_hostname
 
 from .adblock import is_blocked_script_url
 from .headers import REQUESTS_HEADERS
@@ -164,7 +163,7 @@ def _script_resource_from_url(
         if diagnostics:
             diagnostics.log(3, f"requests script fetch end: {script_url}")
         return resource
-    except requests.RequestException as exc:
+    except (requests.RequestException, ValueError, UnicodeError) as exc:
         if diagnostics:
             diagnostics.exception(2, f"requests script fetch failed: {script_url}", exc)
         return make_error_resource(
@@ -251,7 +250,9 @@ def fetch_requests(
         base_url = response.url or url
         script_urls: list[tuple[int, str]] = []
         for index, src in enumerate(script_srcs[:MAX_SCRIPT_RESOURCES]):
-            script_url = urljoin(base_url, src)
+            script_url = safe_urljoin(base_url, src)
+            if not script_url:
+                continue
             if is_blocked_script_url(script_url, base_url):
                 if diagnostics:
                     diagnostics.log(
@@ -269,6 +270,11 @@ def fetch_requests(
                 diagnostics,
             )
         )
+        resolved_script_srcs = [
+            resolved
+            for src in script_srcs
+            if (resolved := safe_urljoin(base_url, src)) is not None
+        ]
         return FetchResult(
             input=target_input,
             url=document.url,
@@ -278,11 +284,11 @@ def fetch_requests(
             cookies=document.cookies,
             body=body,
             mode="requests",
-            script_srcs=[urljoin(base_url, src) for src in script_srcs],
+            script_srcs=resolved_script_srcs,
             resources=resources,
             primary_resource_id=document.id,
         )
-    except requests.RequestException as exc:
+    except (requests.RequestException, ValueError, UnicodeError) as exc:
         if diagnostics:
             diagnostics.exception(2, f"requests fetch failed: {url}", exc)
         error = (

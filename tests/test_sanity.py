@@ -146,6 +146,20 @@ class SanityTests(unittest.TestCase):
         self.assertIn("sanity connect start: 192.0.2.1:443", logs)
         self.assertIn("sanity connect failed: 192.0.2.1:443", logs)
 
+    def test_handles_malformed_urls_and_unencodable_hosts_without_throwing(self):
+        malformed = check_target_ports("https://a[", "https://a[", 1)
+        self.assertEqual(malformed.status, "invalid-port")
+        self.assertIn("invalid port target", malformed.error)
+
+        bad_idna = check_target_ports("http://..", "http://..", 1)
+        self.assertEqual(bad_idna.status, "dns-error")
+        self.assertIn("DNS resolution failed", bad_idna.error)
+
+        long_label = "http://" + "a" * 70 + ".com"
+        bad_label = check_target_ports(long_label, long_label, 1)
+        self.assertEqual(bad_label.status, "dns-error")
+        self.assertIn("DNS resolution failed", bad_label.error)
+
 
 if __name__ == "__main__":
     unittest.main()

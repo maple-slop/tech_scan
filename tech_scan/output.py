@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlparse
 
 from .models import Evidence, ScanResult
+from .url_policy import safe_urlparse
 
 
 RESET = "\033[0m"
@@ -45,8 +45,8 @@ def origin_display_url(result: OutputResult) -> str:
         if not value:
             continue
         text = str(value)
-        parsed = urlparse(text if "://" in text else f"https://{text}")
-        if parsed.scheme and parsed.netloc:
+        parsed = safe_urlparse(text if "://" in text else f"https://{text}")
+        if parsed and parsed.scheme and parsed.netloc:
             return f"{parsed.scheme}://{parsed.netloc}/"
     return "<unknown>"
 

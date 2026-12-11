@@ -4,7 +4,8 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib import resources
-from urllib.parse import urlparse
+
+from tech_scan.url_policy import safe_urlparse
 
 
 DATA_PACKAGE = "tech_scan.fetchers.data.adblock"
@@ -76,8 +77,10 @@ class LazyAdblockRule:
 
 
 def _is_third_party(document_url: str, resource_url: str) -> bool:
-    document_host = urlparse(document_url).hostname or ""
-    resource_host = urlparse(resource_url).hostname or ""
+    document = safe_urlparse(document_url)
+    resource = safe_urlparse(resource_url)
+    document_host = (document.hostname or "") if document else ""
+    resource_host = (resource.hostname or "") if resource else ""
     if not document_host or not resource_host:
         return True
     document_host = document_host.lower()
@@ -198,7 +201,7 @@ def _compiled_rules() -> tuple[LazyAdblockRule, ...]:
 
 
 def is_blocked_script_url(url: str, document_url: str | None = None) -> bool:
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"}:
+    parsed = safe_urlparse(url)
+    if parsed is None or parsed.scheme not in {"http", "https"}:
         return True
     return any(rule.matches(url, document_url) for rule in _compiled_rules())

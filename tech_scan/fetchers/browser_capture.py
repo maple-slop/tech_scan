@@ -3,11 +3,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 import inspect
-from urllib.parse import urlparse
 
 from tech_scan.diagnostics import Diagnostics, exception_with_traceback, short_exception
 from tech_scan.models import FetchResult, ResourceObservation
-from tech_scan.url_policy import redirect_target, same_hostname
+from tech_scan.url_policy import redirect_target, safe_urlparse, same_hostname
 
 from .resources import (
     is_redirect_status,
@@ -44,7 +43,8 @@ def _resource_type(response: object) -> str:
 
 
 def _is_http_url(url: str) -> bool:
-    return urlparse(url).scheme in {"http", "https"}
+    parsed = safe_urlparse(url)
+    return parsed is not None and parsed.scheme in {"http", "https"}
 
 
 def _browser_resource_kind(response: object, final_url: str | None = None) -> str:

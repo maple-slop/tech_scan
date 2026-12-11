@@ -97,7 +97,7 @@ def check_target_ports(
                     1,
                     f"sanity resolved: host={target.host} port={port} records={len(resolved)}",
                 )
-        except socket.gaierror as exc:
+        except (socket.gaierror, UnicodeError, ValueError, OSError) as exc:
             if diagnostics:
                 diagnostics.exception(
                     2, f"sanity DNS failed: host={target.host} port={port}", exc

@@ -292,18 +292,25 @@ class CliCacheTests(unittest.TestCase):
         self.assertEqual(results[0]["url"], "https://example.com")
         self.assertEqual(fetch_mock.call_args.args[1], "https://example.com")
 
-    def test_scan_input_rejects_port_without_scheme(self):
+    def test_scan_input_skips_invalid_targets_and_logs_warning(self):
+        emitted = []
+        stderr = io.StringIO()
         with TemporaryDirectory() as tmpdir:
-            results = scan_input(
-                "example.com:8080",
-                args_for(Path(tmpdir) / "results.db"),
-                ["builtin"],
-                ["builtin"],
-            )
+            args = args_for(Path(tmpdir) / "results.db")
+            args._diagnostics = Diagnostics(0, stream=stderr)
+            for raw in ["example.com:8080", "https://a["]:
+                results = scan_input(
+                    raw,
+                    args,
+                    ["builtin"],
+                    ["builtin"],
+                    emit_result=emitted.append,
+                )
+                self.assertEqual(results, [])
 
-        self.assertEqual(len(results), 1)
-        self.assertIsNone(results[0]["url"])
-        self.assertIn("scheme is required", results[0]["error"])
+        self.assertEqual(emitted, [])
+        self.assertIn("scheme is required", stderr.getvalue())
+        self.assertIn("Invalid IPv6 URL", stderr.getvalue())
 
     def test_cached_fetch_is_reused_with_different_provider_set(self):
         with TemporaryDirectory() as tmpdir:

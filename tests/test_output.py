@@ -514,27 +514,85 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0]["url"], "https://example.com")
 
-    def test_main_validation_error_emits_not_applicable_cache_lookup(self):
+    def test_main_invalid_targets_log_warning_to_stderr_and_skip_stdout(self):
+        for mode, output in [
+            ("requests", "jsonl"),
+            ("requests", "human"),
+            ("auto", "human"),
+            ("browser", "human"),
+        ]:
+            with self.subTest(mode=mode, output=output):
+                with TemporaryDirectory() as tmpdir:
+                    args = [
+                        "scan",
+                        "--db",
+                        str(Path(tmpdir) / "results.db"),
+                        "--mode",
+                        mode,
+                        "--output",
+                        output,
+                    ]
+                    stdin_text = "https://a[\nexample.com:8080\nhttp://..\n"
+                    with patch("sys.stdin", io.StringIO(stdin_text)):
+                        stdout = io.StringIO()
+                        stderr = io.StringIO()
+                        with redirect_stdout(stdout), redirect_stderr(stderr):
+                            self.assertEqual(main(args), 0)
+
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn("warning: skipping invalid target 'https://a['", stderr.getvalue())
+                self.assertIn("scheme is required", stderr.getvalue())
+                self.assertIn("warning: skipping invalid target 'http://..'", stderr.getvalue())
+
+    def test_main_skips_invalid_utf8_and_invalid_targets_while_scanning_valid_ones(self):
         with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            fetch = FetchResult(
+                input="https://example.com",
+                url="https://example.com",
+                final_url="https://example.com",
+                status=200,
+                headers={},
+                cookies={},
+                body="ok",
+                mode="requests",
+            )
             args = [
                 "scan",
                 "--db",
-                str(Path(tmpdir) / "results.db"),
+                str(db),
                 "--mode",
                 "requests",
                 "--output",
                 "jsonl",
+                "--concurrency",
+                "1",
             ]
-            with patch("sys.stdin", io.StringIO("example.com:8080\n")):
-                stdout = io.StringIO()
-                with redirect_stdout(stdout):
-                    self.assertEqual(main(args), 0)
+            sanity = SanityResult(
+                "ok", "example.com", (443,), open_ip="192.0.2.1", open_port=443
+            )
+            raw_stdin = io.TextIOWrapper(
+                io.BytesIO(b"\xff\xfe\nhttps://a[\nhttps://example.com\n"),
+                encoding="utf-8",
+            )
+
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=sanity
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+                ):
+                    with patch("sys.stdin", raw_stdin):
+                        stdout = io.StringIO()
+                        stderr = io.StringIO()
+                        with redirect_stdout(stdout), redirect_stderr(stderr):
+                            self.assertEqual(main(args), 0)
 
         lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
         self.assertEqual(len(lines), 1)
-        self.assertIsNone(lines[0]["url"])
-        self.assertEqual(lines[0]["cache"]["lookup"], "not_applicable")
-        self.assertIn("scheme is required", lines[0]["error"])
+        self.assertEqual(lines[0]["url"], "https://example.com")
+        self.assertIn("warning: skipping invalid UTF-8 input line", stderr.getvalue())
+        self.assertIn("warning: skipping invalid target 'https://a['", stderr.getvalue())
 
     def test_main_human_output_separates_entries_with_blank_line(self):
         with TemporaryDirectory() as tmpdir:
@@ -1566,6 +1624,12 @@ class OutputTests(unittest.TestCase):
         self.assertNotIn("/some/long/path", first_line)
         self.assertIn("url: https://example.com/some/long/path?token=abc", output)
         self.assertEqual(origin_display_url(result), "https://example.com/")
+
+    def test_origin_display_url_handles_malformed_url_without_throwing(self):
+        self.assertEqual(
+            origin_display_url({"url": None, "input": "https://a["}),
+            "<unknown>",
+        )
 
     def test_status_code_is_colorized(self):
         output = format_human(RESULT, color=True)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
-from urllib.parse import urljoin, urlparse
+from urllib.parse import ParseResult, urljoin, urlparse
 
 
 _MULTI_PART_PUBLIC_SUFFIXES = {
@@ -28,10 +28,30 @@ _MULTI_PART_PUBLIC_SUFFIXES = {
 }
 
 
+def safe_urlparse(url: str) -> ParseResult | None:
+    try:
+        return urlparse(url)
+    except ValueError:
+        return None
+
+
+def safe_urljoin(base: str, url: str) -> str | None:
+    try:
+        return urljoin(base, url)
+    except ValueError:
+        return None
+
+
 def same_hostname(first_url: str, second_url: str) -> bool:
-    return (urlparse(first_url).hostname or "").lower() == (
-        urlparse(second_url).hostname or ""
-    ).lower()
+    first = safe_urlparse(first_url)
+    second = safe_urlparse(second_url)
+    if first is None or second is None:
+        return False
+    first_host = (first.hostname or "").lower()
+    second_host = (second.hostname or "").lower()
+    if not first_host or not second_host:
+        return False
+    return first_host == second_host
 
 
 def _is_ip_literal(hostname: str) -> bool:
@@ -53,8 +73,12 @@ def _site_key(hostname: str) -> str:
 
 
 def same_site(first_url: str, second_url: str) -> bool:
-    first_host = (urlparse(first_url).hostname or "").strip(".").lower()
-    second_host = (urlparse(second_url).hostname or "").strip(".").lower()
+    first = safe_urlparse(first_url)
+    second = safe_urlparse(second_url)
+    if first is None or second is None:
+        return False
+    first_host = (first.hostname or "").strip(".").lower()
+    second_host = (second.hostname or "").strip(".").lower()
     if not first_host or not second_host:
         return False
     if first_host == second_host:
@@ -67,4 +91,4 @@ def same_site(first_url: str, second_url: str) -> bool:
 def redirect_target(current_url: str, location: str | None) -> str | None:
     if not location:
         return None
-    return urljoin(current_url, location)
+    return safe_urljoin(current_url, location)

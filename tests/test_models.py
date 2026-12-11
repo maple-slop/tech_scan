@@ -63,21 +63,6 @@ class ModelResultTests(unittest.TestCase):
         )
         self.assertEqual(result.to_json()["technologies"][0]["name"], "Apache")
 
-    def test_validation_error_result_is_not_cache_applicable(self):
-        result = ScanResult.validation_error(
-            "example.com:8080",
-            "requests",
-            ["builtin"],
-            "scheme is required",
-        )
-
-        self.assertEqual(result.cache.lookup, "not_applicable")
-        self.assertEqual(result.cache.write, "not_attempted")
-        self.assertIsNone(result.cache.reason)
-        self.assertEqual(result.observations, [])
-        self.assertEqual(result.technologies, [])
-        self.assertIn("scheme is required", result.error)
-
     def test_observation_and_technology_json_wire_shape(self):
         observation = Observation(
             kind="auto", name="browser_fallback_failed", value="failed"
