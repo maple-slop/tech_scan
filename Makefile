@@ -1,24 +1,17 @@
-UV_CACHE_DIR ?= /tmp/uv-cache
-PYTHON ?= python
 UV ?= uv
 
-.PHONY: test test-uv compile compile-uv check check-uv clean help smoke-browser
+.PHONY: format test compile check clean help smoke-browser
+
+format:
+	$(UV) format
 
 test:
-	$(PYTHON) -m unittest discover -s tests
-
-test-uv:
-	UV_CACHE_DIR=$(UV_CACHE_DIR) $(UV) run python -m unittest discover -s tests
+	$(UV) run python -m unittest discover -s tests
 
 compile:
-	$(PYTHON) -m compileall tech_scan tests
+	$(UV) run python -m compileall tech_scan tests
 
-compile-uv:
-	UV_CACHE_DIR=$(UV_CACHE_DIR) $(UV) run python -m compileall tech_scan tests
-
-check: test compile
-
-check-uv: test-uv compile-uv
+check: format test compile
 
 clean:
 	rm -rf \
@@ -40,8 +33,8 @@ clean:
 		tests/__pycache__
 
 help:
-	UV_CACHE_DIR=$(UV_CACHE_DIR) $(UV) run -m tech_scan --help
+	$(UV) run -m tech_scan --help
 
 smoke-browser:
-	UV_CACHE_DIR=$(UV_CACHE_DIR) CHROMIUM_PATH=/usr/bin/chromium \
+	CHROMIUM_PATH=/usr/bin/chromium \
 		$(UV) run -m tech_scan scan --mode browser --output jsonl --cache refresh

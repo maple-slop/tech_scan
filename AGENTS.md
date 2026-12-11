@@ -15,7 +15,7 @@ Do not expand into analytics, payment, auth, or ads unless the user explicitly a
 
 This is early-stage software. Prefer clean internal design over backward compatibility by default, including breaking Python import compatibility, cache schema compatibility, or CLI behavior when it materially simplifies the project. When doing so, explicitly tell the user what compatibility is being broken and why.
 
-When performing actions avoid finding workaround to the sandbox, just ask for permission instead.
+When performing actions avoid finding workaround to the sandbox, just ask for permission instead. Never override `UV_CACHE_DIR` (for example pointing it to `/tmp`) to work around sandbox cache-directory restrictions; use the default `uv` cache and ask for permission to run outside the sandbox when needed.
 
 ## CLI Behavior
 
@@ -196,27 +196,19 @@ uBlock Origin Lite is vendored under fetcher data for browser mode. Keep its ups
 Run these before committing:
 
 ```bash
-make check-uv
+make check
 make clean
 ```
 
 Common Makefile targets:
 
 ```bash
-make test          # python -m unittest discover -s tests
-make compile       # python -m compileall tech_scan tests
-make check         # test + compile with the current Python
-make test-uv       # uv run python -m unittest discover -s tests
-make compile-uv    # uv run python -m compileall tech_scan tests
-make check-uv      # test-uv + compile-uv
+make format        # uv format
+make test          # uv run python -m unittest discover -s tests
+make compile       # uv run python -m compileall tech_scan tests
+make check         # format + test + compile
 make clean         # remove pycache, build/dist, egg-info, and tool caches
 make help          # uv run -m tech_scan --help
-```
-
-The Makefile defaults `UV_CACHE_DIR` to `/tmp/uv-cache`. Override it when needed:
-
-```bash
-UV_CACHE_DIR=/tmp/custom-uv-cache make check-uv
 ```
 
 Proxy tests that open local sockets and browser smoke tests may require approval outside the sandbox. Browser smoke test:
