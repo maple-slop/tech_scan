@@ -319,6 +319,64 @@ class OutputTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), "")
             self.assertFalse(missing_db.exists())
 
+    def test_cache_dump_streams_results_one_record_at_a_time(self):
+        from tech_scan.cache import CacheRecord, CachedEntry
+        from tech_scan.diagnostics import Diagnostics
+        from tech_scan.scheduler import run_cache_dump
+
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            with CacheStore(db):
+                pass
+
+            events: list[str] = []
+
+            def fake_iter_records(self, *, source=None, ttl=0):
+                for target in ("https://first.example", "https://second.example"):
+                    events.append(f"yield:{target}")
+                    yield CachedEntry(
+                        target=target,
+                        source="requests",
+                        proxy=None,
+                        identity="default",
+                        record=CacheRecord(
+                            observation=FetchResult(
+                                input=target,
+                                url=target,
+                                final_url=f"{target}/",
+                                status=200,
+                                headers={"server": "nginx"},
+                                cookies={},
+                                body="<html></html>",
+                                mode="requests",
+                            ),
+                            created_at=100,
+                            updated_at=100,
+                        ),
+                    )
+
+            args = parse_args(["cache", "dump", "--db", str(db), "--output", "jsonl"])
+            args._diagnostics = Diagnostics(0)
+
+            with patch.object(CacheStore, "iter_records", fake_iter_records):
+                exit_code = run_cache_dump(
+                    args,
+                    ["builtin"],
+                    ["builtin"],
+                    lambda result: events.append(f"print:{result.url}"),
+                )
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(
+                events,
+                [
+                    "yield:https://first.example",
+                    "print:https://first.example",
+                    "yield:https://second.example",
+                    "print:https://second.example",
+                ],
+            )
+
     def test_main_jsonl_outputs_two_results_for_bare_domain(self):
         with TemporaryDirectory() as tmpdir:
             db = Path(tmpdir) / "results.db"

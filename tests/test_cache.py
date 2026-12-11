@@ -375,17 +375,22 @@ class CacheTests(unittest.TestCase):
                 )
                 cache.conn.commit()
 
-                all_entries = cache.iter_records()
+                all_iter = cache.iter_records()
+                self.assertNotIsInstance(all_iter, list)
+                first = next(all_iter)
+                self.assertEqual((first.target, first.source), ("https://b.example", "browser"))
+                remaining = list(all_iter)
+                all_entries = [first, *remaining]
                 self.assertEqual(len(all_entries), 2)
                 self.assertEqual(
                     {(entry.target, entry.source) for entry in all_entries},
                     {("https://a.example", "requests"), ("https://b.example", "browser")},
                 )
 
-                browser_only = cache.iter_records(source="browser")
+                browser_only = list(cache.iter_records(source="browser"))
                 self.assertEqual([(entry.target, entry.source) for entry in browser_only], [("https://b.example", "browser")])
 
-                fresh_only = cache.iter_records(ttl=60)
+                fresh_only = list(cache.iter_records(ttl=60))
                 self.assertEqual([(entry.target, entry.source) for entry in fresh_only], [("https://b.example", "browser")])
 
     def test_provider_set_does_not_affect_cache_lookup(self):

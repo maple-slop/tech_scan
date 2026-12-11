@@ -260,22 +260,21 @@ def run_cache_dump(
         return 0
     mode = getattr(args, "mode", "all")
     source_filter = None if mode == "all" else mode
-    with CacheStore(args.db) as store:
-        entries = store.iter_records(source=source_filter, ttl=args.cache_ttl)
-    if not entries:
-        return 0
-    providers = build_providers(providers_requested)
-    runner = ScanRunner(
-        args,
-        providers_requested,
-        provider_names,
-        run_blocking=run_blocking_direct,
-        providers=providers,
-    )
+    runner: ScanRunner | None = None
     try:
-        for entry in entries:
-            result = runner.scan_cached_record(entry.target, entry.source, entry.record)
-            _print_ready(args, result, print_result)
+        with CacheStore(args.db) as store:
+            for entry in store.iter_records(source=source_filter, ttl=args.cache_ttl):
+                if runner is None:
+                    providers = build_providers(providers_requested)
+                    runner = ScanRunner(
+                        args,
+                        providers_requested,
+                        provider_names,
+                        run_blocking=run_blocking_direct,
+                        providers=providers,
+                    )
+                result = runner.scan_cached_record(entry.target, entry.source, entry.record)
+                _print_ready(args, result, print_result)
     except BrokenPipeError:
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())

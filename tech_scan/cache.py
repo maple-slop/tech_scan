@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -304,7 +305,7 @@ class CacheStore:
         *,
         source: str | None = None,
         ttl: int = 0,
-    ) -> list[CachedEntry]:
+    ) -> Iterator[CachedEntry]:
         clauses = ["profile_version = ?"]
         params: list[Any] = [FETCH_PROFILE_VERSION]
         if source is not None:
@@ -313,36 +314,41 @@ class CacheStore:
         if ttl > 0:
             clauses.append("updated_at >= ?")
             params.append(int(time.time()) - ttl)
-        query = (
-            "SELECT target, source, proxy, identity, observation_json, created_at, updated_at "
+        rowid_query = (
+            "SELECT rowid "
             "FROM fetch_records "
             f"WHERE {' AND '.join(clauses)} "
             "ORDER BY updated_at DESC, target ASC, source ASC"
         )
-        rows = self.conn.execute(query, params).fetchall()
-        entries: list[CachedEntry] = []
-        for (
-            row_target,
-            row_source,
-            row_proxy,
-            row_identity,
-            observation_json,
-            created_at,
-            updated_at,
-        ) in rows:
+        rowids = [int(row[0]) for row in self.conn.execute(rowid_query, params)]
+        row_query = (
+            "SELECT target, source, proxy, identity, observation_json, created_at, updated_at "
+            "FROM fetch_records "
+            "WHERE rowid = ?"
+        )
+        for rowid in rowids:
+            row = self.conn.execute(row_query, (rowid,)).fetchone()
+            if row is None:
+                continue
+            (
+                row_target,
+                row_source,
+                row_proxy,
+                row_identity,
+                observation_json,
+                created_at,
+                updated_at,
+            ) = row
             observation = _observation_from_json(
                 json.loads(observation_json),
                 str(row_target),
                 int(created_at),
                 int(updated_at),
             )
-            entries.append(
-                CachedEntry(
-                    target=str(row_target),
-                    source=str(row_source),
-                    proxy=None if row_proxy is None else str(row_proxy),
-                    identity=str(row_identity or ""),
-                    record=CacheRecord(observation, int(created_at), int(updated_at)),
-                )
+            yield CachedEntry(
+                target=str(row_target),
+                source=str(row_source),
+                proxy=None if row_proxy is None else str(row_proxy),
+                identity=str(row_identity or ""),
+                record=CacheRecord(observation, int(created_at), int(updated_at)),
             )
-        return entries
