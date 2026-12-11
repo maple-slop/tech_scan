@@ -83,10 +83,14 @@ def is_cacheable_fetch(fetch: FetchObservation) -> bool:
     return cache_disposition(fetch).cacheable
 
 
-def default_db_path() -> Path:
+def default_cache_dir() -> Path:
     cache_home = os.environ.get("XDG_CACHE_HOME")
     base = Path(cache_home).expanduser() if cache_home else Path.home() / ".cache"
-    return base / "tech_scan" / "results.db"
+    return base / "tech_scan"
+
+
+def default_db_path() -> Path:
+    return default_cache_dir() / "results.db"
 
 
 def _resource_to_json(resource: ResourceObservation) -> dict[str, Any]:

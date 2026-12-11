@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser
 
 
-def _parse(body: str) -> HTMLParser | None:
+def _parse(body: str) -> LexborHTMLParser | None:
     if not body:
         return None
     try:
-        return HTMLParser(body)
+        return LexborHTMLParser(body)
     except Exception:
         return None
 
@@ -35,7 +35,7 @@ def extract_script_srcs(body: str) -> list[str]:
     return extract_script_srcs_from_parser(parser)
 
 
-def extract_script_srcs_from_parser(parser: HTMLParser | None) -> list[str]:
+def extract_script_srcs_from_parser(parser: LexborHTMLParser | None) -> list[str]:
     if parser is None:
         return []
     urls: list[str] = []
@@ -51,7 +51,9 @@ def extract_meta(body: str) -> dict[str, list[str]]:
     return extract_meta_from_parser(parser)
 
 
-def extract_meta_from_parser(parser: HTMLParser | None) -> dict[str, list[str]]:
+def extract_meta_from_parser(
+    parser: LexborHTMLParser | None,
+) -> dict[str, list[str]]:
     if parser is None:
         return {}
     meta: dict[str, list[str]] = {}
@@ -74,7 +76,7 @@ def extract_url_attrs(
 
 
 def extract_url_attrs_from_parser(
-    parser: HTMLParser | None,
+    parser: LexborHTMLParser | None,
     attr_names: tuple[str, ...] | None = None,
 ) -> list[str]:
     wanted = attr_names or ("href", "src", "action", "formaction")

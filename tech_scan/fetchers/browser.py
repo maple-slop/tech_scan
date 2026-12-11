@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
 from dataclasses import dataclass
 from importlib import resources
+import json
 import os
+from pathlib import Path
 import shutil
 import tempfile
-from typing import Any
+from typing import Any, BinaryIO
+import zipfile
 
+from tech_scan.cache import default_cache_dir
 from tech_scan.diagnostics import Diagnostics, exception_with_traceback, short_exception
 from tech_scan.models import FetchResult
 
@@ -21,9 +24,15 @@ from .browser_capture import (
 
 UBOL_PACKAGE = "tech_scan.fetchers.data.ubol"
 UBOL_VERSION = "2026.1210.1510"
+UBOL_ARCHIVE = f"uBOLite_{UBOL_VERSION}.chromium.zip"
 DEFAULT_MAX_FETCHES_PER_CONTEXT = 25
 DEFAULT_MAX_FETCHES_PER_BROWSER = 100
 BROWSER_CLOSE_TIMEOUT = CLOSE_TIMEOUT
+SYSTEM_CHROMIUM_PATHS = (
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+)
 
 
 @dataclass(eq=False)
@@ -47,13 +56,116 @@ def chromium_executable_path() -> str | None:
     env_path = os.environ.get("CHROMIUM_PATH")
     if env_path:
         return env_path
-    if os.access("/usr/bin/chromium", os.X_OK):
-        return "/usr/bin/chromium"
+    for candidate in SYSTEM_CHROMIUM_PATHS:
+        if os.access(candidate, os.X_OK):
+            return candidate
+    if os.environ.get("PATH"):
+        for name in ("chromium", "chromium-browser"):
+            found = shutil.which(name)
+            if found and os.access(found, os.X_OK):
+                return found
     return None
 
 
+def default_ubol_cache_dir(version: str = UBOL_VERSION) -> Path:
+    return default_cache_dir() / "ubol" / version
+
+
+def _is_valid_ubol_dir(
+    extension_dir: Path, expected_version: str = UBOL_VERSION
+) -> bool:
+    manifest_path = extension_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("version") == expected_version
+
+
+def _safe_extract_zip(archive_file: BinaryIO, destination: Path) -> None:
+    dest_root = destination.resolve()
+    with zipfile.ZipFile(archive_file) as zf:
+        for member in zf.infolist():
+            member_path = Path(member.filename)
+            if member_path.is_absolute():
+                raise ValueError(
+                    f"unsafe absolute path in uBOL archive: {member.filename}"
+                )
+            target = (dest_root / member_path).resolve()
+            if target != dest_root and dest_root not in target.parents:
+                raise ValueError(
+                    f"unsafe path traversal in uBOL archive: {member.filename}"
+                )
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def ensure_ubol_extension_dir(cache_dir: Path | None = None) -> Path:
+    target_dir = cache_dir if cache_dir is not None else default_ubol_cache_dir()
+    if _is_valid_ubol_dir(target_dir):
+        return target_dir
+
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = Path(
+        tempfile.mkdtemp(prefix=f".{target_dir.name}.tmp-", dir=target_dir.parent)
+    )
+    try:
+        archive_resource = resources.files(UBOL_PACKAGE).joinpath(UBOL_ARCHIVE)
+        with archive_resource.open("rb") as archive_file:
+            _safe_extract_zip(archive_file, staging_dir)
+        if not _is_valid_ubol_dir(staging_dir):
+            raise RuntimeError(
+                f"vendored uBOL archive is missing expected manifest version {UBOL_VERSION}"
+            )
+        try:
+            os.replace(staging_dir, target_dir)
+        except OSError:
+            if _is_valid_ubol_dir(target_dir):
+                return target_dir
+            shutil.rmtree(target_dir, ignore_errors=True)
+            try:
+                os.replace(staging_dir, target_dir)
+            except OSError:
+                if _is_valid_ubol_dir(target_dir):
+                    return target_dir
+                raise
+        return target_dir
+    finally:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+
 def ubol_extension_path() -> str:
-    return str(resources.files(UBOL_PACKAGE))
+    return str(ensure_ubol_extension_dir())
+
+
+def _friendly_browser_error(exc: BaseException) -> str | None:
+    text = str(exc).lower()
+    if (
+        "executable doesn't exist" in text
+        or "please run the following command to download new browsers" in text
+    ):
+        return (
+            "Chromium browser executable not found. "
+            "Run 'tech-scan playwright install chromium' "
+            "(or install system chromium / set CHROMIUM_PATH)."
+        )
+    if (
+        "error while loading shared libraries" in text
+        or "host system is missing dependencies" in text
+    ):
+        return (
+            "Chromium failed to launch due to missing system dependencies. "
+            "Run 'tech-scan playwright install-deps chromium' "
+            "(Debian/Ubuntu) or install your distro's chromium package."
+        )
+    return None
 
 
 def browser_extension_identity(enabled: bool) -> str:
@@ -198,12 +310,12 @@ class AsyncBrowserPool:
         self._current_browser: _BrowserGeneration | None = None
         self._live_browsers: set[_BrowserGeneration] = set()
         self._profile_dirs: set[str] = set()
-        self._resources = ExitStack()
 
     def _format_error(self, exc: BaseException, message: str | None = None) -> str:
+        resolved = message if message is not None else _friendly_browser_error(exc)
         if self.include_traceback:
-            return exception_with_traceback(exc, message)
-        return message if message is not None else short_exception(exc)
+            return exception_with_traceback(exc, resolved)
+        return resolved if resolved is not None else short_exception(exc)
 
     async def _ensure_playwright_started(self) -> str | None:
         if self._playwright is not None or self._startup_error is not None:
@@ -220,7 +332,7 @@ class AsyncBrowserPool:
                     self.diagnostics.exception(2, "playwright import failed", exc)
                 self._startup_error = self._format_error(
                     exc,
-                    "Playwright is not installed; install tech-scan[browser]",
+                    "Playwright is not installed in this Python environment",
                 )
                 return self._startup_error
 
@@ -240,9 +352,7 @@ class AsyncBrowserPool:
                     return "browser pool is closed"
                 self._playwright = playwright
                 if self.enable_extension:
-                    self._extension_path = self._resources.enter_context(
-                        resources.as_file(resources.files(UBOL_PACKAGE))
-                    )
+                    self._extension_path = ensure_ubol_extension_dir()
                 return None
             except Exception as exc:
                 await self.close()
@@ -660,10 +770,6 @@ class AsyncBrowserPool:
                 await asyncio.gather(*close_tasks, return_exceptions=True)
             await self._stop_playwright_only()
         finally:
-            try:
-                self._resources.close()
-            except Exception:
-                pass
             for profile_dir in list(self._profile_dirs):
                 shutil.rmtree(profile_dir, ignore_errors=True)
             self._profile_dirs.clear()

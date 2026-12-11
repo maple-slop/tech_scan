@@ -12,6 +12,7 @@ from typing import Any
 from .cache import DEFAULT_CACHE_TTL, default_db_path
 from .cli_config import ca_bundle_env_default
 from .diagnostics import Diagnostics
+from .doctor import run_doctor, run_playwright_cli
 from .models import ScanResult
 from .output import format_result
 from .scheduler import run_browser_or_auto, run_cache_dump, run_requests
@@ -62,16 +63,26 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    if raw_argv and raw_argv[0] == "playwright":
+        return argparse.Namespace(
+            command="playwright",
+            playwright_args=raw_argv[1:],
+        )
+
     parser = argparse.ArgumentParser(
         description=(
             "Detect website technologies for bug bounty triage. "
-            "Use 'scan' to scan domains/URLs from stdin or 'cache dump' to inspect cached observations."
+            "Use 'scan' to scan domains/URLs from stdin, 'cache dump' to inspect cached observations, "
+            "'doctor' to verify browser setup, or 'playwright' to invoke the bundled Playwright CLI."
         ),
         epilog=(
             "Examples: "
             "printf 'example.com\\n' | tech-scan scan; "
             "tech-scan scan --provider all < domains.txt; "
-            "tech-scan cache dump --output jsonl"
+            "tech-scan cache dump --output jsonl; "
+            "tech-scan playwright install chromium; "
+            "tech-scan doctor"
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -204,7 +215,69 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
 
-    return parser.parse_args(argv)
+    subparsers.add_parser(
+        "playwright",
+        add_help=False,
+        help="Run the bundled Playwright CLI in this Python environment (for example 'tech-scan playwright install chromium').",
+    )
+
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Verify Playwright, Chromium, uBO Lite extraction, and run a live browser visit check.",
+        description=(
+            "Check the browser environment and verify Chromium can launch and visit a page. "
+            "Uses a built-in local 127.0.0.1 test server by default; pass --url to test a live URL."
+        ),
+    )
+    doctor_parser.add_argument(
+        "--url",
+        help="Optional URL to visit instead of the built-in local 127.0.0.1 test server.",
+    )
+    doctor_parser.add_argument(
+        "--proxy",
+        help="Optional proxy URL for the browser visit check.",
+    )
+    doctor_parser.add_argument(
+        "--ca-bundle",
+        type=Path,
+        default=ca_bundle_env_default(),
+        help=(
+            "CA bundle path for the browser visit check. Defaults from REQUESTS_CA_BUNDLE, "
+            "then CURL_CA_BUNDLE, then SSL_CERT_FILE."
+        ),
+    )
+    doctor_parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help="Disable TLS certificate verification during the browser visit check.",
+    )
+    doctor_parser.add_argument(
+        "--no-browser-extension",
+        action="store_true",
+        help="Disable the vendored uBlock Origin Lite extension during the browser visit check.",
+    )
+    doctor_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=10,
+        help="Browser visit timeout in seconds. Default: 10.",
+    )
+    doctor_parser.add_argument(
+        "--verbosity",
+        type=int,
+        choices=range(4),
+        default=0,
+        metavar="{0,1,2,3}",
+        help="Diagnostic verbosity (0-3). Default: 0.",
+    )
+    doctor_parser.add_argument(
+        "--output",
+        choices=["human", "jsonl"],
+        default="human",
+        help="Output format (human or jsonl). Default: human.",
+    )
+
+    return parser.parse_args(raw_argv)
 
 
 def resolve_provider_names(
@@ -243,14 +316,41 @@ def _iter_stdin_targets(stream: Any, diagnostics: Diagnostics) -> Iterator[str]:
             yield target
 
 
+def _validate_tls_args(args: argparse.Namespace) -> int | None:
+    if args.ca_bundle and args.insecure:
+        print("error: --ca-bundle cannot be used with --insecure", file=sys.stderr)
+        return 2
+    if args.ca_bundle:
+        args.ca_bundle = args.ca_bundle.expanduser()
+        if not args.ca_bundle.exists():
+            print(
+                f"error: --ca-bundle does not exist: {args.ca_bundle}", file=sys.stderr
+            )
+            return 2
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.command == "playwright":
+        return run_playwright_cli(args.playwright_args)
+
     args._diagnostics = Diagnostics(args.verbosity)
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+
+    if args.command == "doctor":
+        if args.timeout <= 0:
+            print("error: --timeout must be > 0", file=sys.stderr)
+            return 2
+        tls_error = _validate_tls_args(args)
+        if tls_error is not None:
+            return tls_error
+        return run_doctor(args, color)
+
     providers_requested = args.provider or ["builtin"]
     provider_names = resolve_provider_names(
         providers_requested,
     )
-    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     printer = lambda result: print_result(result, args.output, color)
 
     if args.command == "cache":
@@ -266,16 +366,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.concurrency < 1:
         print("error: --concurrency must be >= 1", file=sys.stderr)
         return 2
-    if args.ca_bundle and args.insecure:
-        print("error: --ca-bundle cannot be used with --insecure", file=sys.stderr)
-        return 2
-    if args.ca_bundle:
-        args.ca_bundle = args.ca_bundle.expanduser()
-        if not args.ca_bundle.exists():
-            print(
-                f"error: --ca-bundle does not exist: {args.ca_bundle}", file=sys.stderr
-            )
-            return 2
+    tls_error = _validate_tls_args(args)
+    if tls_error is not None:
+        return tls_error
 
     targets = _iter_stdin_targets(sys.stdin, args._diagnostics)
     needs_async_browser_scheduler = (

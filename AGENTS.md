@@ -22,6 +22,7 @@ When performing actions avoid finding workaround to the sandbox, just ask for pe
 Common commands:
 
 ```bash
+uv tool install .
 echo 'https://example.com' | uv run -m tech_scan scan
 echo 'https://example.com' | uv run -m tech_scan scan --mode requests --output jsonl
 echo 'https://example.com' | CHROMIUM_PATH=/usr/bin/chromium uv run -m tech_scan scan --mode browser
@@ -36,12 +37,18 @@ echo 'https://example.com' | uv run -m tech_scan scan --proxy socks5h://127.0.0.
 uv run -m tech_scan scan --provider wappalyzergo < domains.txt
 uv run -m tech_scan cache dump --output jsonl
 uv run -m tech_scan cache dump --provider all --mode requests
+tech-scan playwright install chromium
+tech-scan playwright install-deps chromium
+tech-scan doctor
+tech-scan doctor --url https://example.com
 ```
 
 Subcommands:
 
 - `scan`: reads targets from stdin and runs the scan pipeline. Default `--cache-ttl` is `604800` seconds (7 days); `--cache-ttl 0` (or a negative value) ignores TTL and always uses existing cached rows.
 - `cache dump`: no-network, no-stdin command that enumerates all cached rows in `--db` for the current `FETCH_PROFILE_VERSION` (ignoring proxy and TLS identity), recomputes provider findings, and emits `human` or `jsonl` output. Supports `--mode all|requests|browser` (default `all`) and `--cache-ttl` (default `0`). Does not create a DB file if `--db` does not exist.
+- `playwright`: passes all remaining arguments directly to the bundled Playwright CLI inside `tech-scan`'s Python environment (for example `tech-scan playwright install chromium`, `tech-scan playwright install-deps chromium`, or `tech-scan playwright --help`). This ensures `uv tool` installs can manage Playwright browsers using the exact pinned Playwright version.
+- `doctor`: checks Python, Playwright driver availability, Chromium resolution, vendored uBO Lite archive extraction, and runs a live browser launch + page visit check against a built-in local `127.0.0.1` test server (verifying JS execution) or an optional `--url`. Supports `--no-browser-extension`, `--proxy`, `--ca-bundle`, `--insecure`, `--timeout`, `--verbosity`, and `--output human|jsonl`. Exits `0` on success and `1` on failure.
 
 Fetch modes (`scan`):
 
@@ -84,7 +91,8 @@ Diagnostics:
 
 ## Architecture And Compatibility
 
-- `tech_scan/cli.py`: argparse setup, stdin/stdout handling, validation, and process exit codes.
+- `tech_scan/cli.py`: argparse setup, stdin/stdout handling, validation, subcommand dispatch, and process exit codes.
+- `tech_scan/doctor.py`: bundled Playwright CLI passthrough (`tech-scan playwright`) and environment/live-browser health check (`tech-scan doctor`).
 - `tech_scan/scheduler.py`: concurrency, async browser pool lifecycle, result printing order, and Ctrl-C/SIGINT cancellation behavior.
 - `tech_scan/scanner.py`: per-target scan orchestration for target expansion, scan strategy, auto browser fallback, provider execution, observations, and result assembly.
 - `tech_scan/fetch_pipeline.py`: cache lookup/write, sanity checks, fetcher execution, cache-only resolution, and redirect alias writes.
@@ -152,7 +160,7 @@ Browser mode uses Playwright's async API for concurrency. Do not reintroduce syn
 
 Use one async Playwright driver per CLI browser/auto run. With `--no-browser-extension`, prefer one Chromium browser with isolated contexts per target. With the default uBlock Origin Lite extension enabled, use separate persistent Chromium contexts/profiles for concurrent browser slots because Chromium extensions require persistent contexts and a shared persistent context would share cookies/storage between targets.
 
-Browser mode loads vendored uBlock Origin Lite by default. Use `--no-browser-extension` when a raw browser session is needed. Use `CHROMIUM_PATH` when set, otherwise `/usr/bin/chromium` when executable, otherwise Playwright default lookup.
+Browser mode loads vendored uBlock Origin Lite by default. The official GitHub release archive (`uBOLite_<version>.chromium.zip`) is vendored under `tech_scan/fetchers/data/ubol/` and automatically extracted into `${XDG_CACHE_HOME:-~/.cache}/tech_scan/ubol/<version>/` on first use so Chromium never mutates `site-packages`. Use `--no-browser-extension` when a raw browser session is needed. Use `CHROMIUM_PATH` when set, otherwise system Chromium (`/usr/bin/chromium`, `/usr/bin/chromium-browser`, macOS Chromium, or `chromium`/`chromium-browser` on `PATH`), otherwise Playwright default lookup.
 
 Ctrl-C/SIGINT should cancel pending work, close browser pools/contexts, avoid traceback noise, and return exit code `130`.
 

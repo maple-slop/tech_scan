@@ -6,16 +6,19 @@ import socket
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 import warnings
+from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from urllib3.exceptions import InsecureRequestWarning
 
+from tech_scan.cache import is_cacheable_fetch
 from tech_scan.diagnostics import Diagnostics, short_exception
 from tech_scan.fetchers.adblock import (
     LazyAdblockRule,
@@ -25,14 +28,17 @@ from tech_scan.fetchers.adblock import (
 from tech_scan.fetchers.auto import browser_fallback_reason
 from tech_scan.fetchers.browser import (
     AsyncBrowserPool,
+    UBOL_ARCHIVE,
+    UBOL_PACKAGE,
     UBOL_VERSION,
     browser_extension_identity,
     chromium_executable_path,
+    ensure_ubol_extension_dir,
     ubol_extension_path,
 )
 from tech_scan.fetchers.requests import fetch_requests
 from tech_scan.fetchers.resources import limited_text_from_bytes_or_text
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser
 
 from tech_scan.html_extract import (
     extract_attrs,
@@ -339,7 +345,7 @@ class FetchTests(unittest.TestCase):
             extract_url_attrs(body),
             ["/app.js", "/admin", "/save", "/alternate"],
         )
-        parser = HTMLParser(body)
+        parser = LexborHTMLParser(body)
         self.assertEqual(
             extract_script_srcs_from_parser(parser), extract_script_srcs(body)
         )
@@ -943,6 +949,66 @@ class FetchTests(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True):
             with patch("tech_scan.fetchers.browser.os.access", return_value=False):
                 self.assertIsNone(chromium_executable_path())
+
+    def test_chromium_path_detects_chromium_browser_fallback(self):
+        with patch.dict("os.environ", {}, clear=True):
+            with patch(
+                "tech_scan.fetchers.browser.os.access",
+                side_effect=lambda path, mode: path == "/usr/bin/chromium-browser",
+            ):
+                self.assertEqual(
+                    chromium_executable_path(), "/usr/bin/chromium-browser"
+                )
+
+    def test_async_browser_pool_formats_missing_executable_and_keeps_uncacheable(self):
+        class MissingExecutableChromium(AsyncFakeChromium):
+            async def launch_persistent_context(self, profile_dir, **kwargs):
+                raise RuntimeError(
+                    "BrowserType.launch_persistent_context: Executable doesn't exist at "
+                    "/home/user/.cache/ms-playwright/chromium-1228/chrome-linux/chrome\n"
+                    "Please run the following command to download new browsers:\n"
+                    "    playwright install"
+                )
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = MissingExecutableChromium()
+            with tempfile.TemporaryDirectory() as tmpdir:
+                with patch.dict("os.environ", {"XDG_CACHE_HOME": tmpdir}):
+                    with install_fake_async_playwright(playwright):
+                        async with AsyncBrowserPool(
+                            proxy=None, concurrency=1, enable_extension=True
+                        ) as pool:
+                            return await pool.fetch(
+                                "one.example", "https://one.example", 5
+                            )
+
+        result = asyncio.run(run())
+        self.assertIsNotNone(result.error)
+        self.assertIn("tech-scan playwright install chromium", result.error or "")
+        self.assertFalse(is_cacheable_fetch(result))
+
+    def test_async_browser_pool_formats_missing_shared_libs_and_keeps_uncacheable(self):
+        class MissingDepsChromium(AsyncFakeChromium):
+            async def launch(self, **kwargs):
+                raise RuntimeError(
+                    "BrowserType.launch: Target page, context or browser has been closed\n"
+                    "chrome: error while loading shared libraries: libgbm.so.1: cannot open shared object file"
+                )
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = MissingDepsChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=False
+                ) as pool:
+                    return await pool.fetch("one.example", "https://one.example", 5)
+
+        result = asyncio.run(run())
+        self.assertIsNotNone(result.error)
+        self.assertIn("tech-scan playwright install-deps chromium", result.error or "")
+        self.assertFalse(is_cacheable_fetch(result))
 
     def test_async_browser_pool_raw_mode_uses_isolated_contexts_concurrently(self):
         async def run():
@@ -1979,14 +2045,33 @@ class FetchTests(unittest.TestCase):
         )
 
     def test_ubol_package_data_is_available(self):
-        extension_dir = Path(ubol_extension_path())
-        manifest = json.loads(
-            (extension_dir / "manifest.json").read_text(encoding="utf-8")
-        )
-        self.assertTrue(ubol_extension_path().endswith("tech_scan/fetchers/data/ubol"))
-        self.assertEqual(manifest["version"], UBOL_VERSION)
+        pkg = resources.files(UBOL_PACKAGE)
+        self.assertTrue(pkg.joinpath(UBOL_ARCHIVE).is_file())
+        self.assertTrue(pkg.joinpath("LICENSE.txt").is_file())
+        self.assertTrue(pkg.joinpath("NOTICE.md").is_file())
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.dict("os.environ", {"XDG_CACHE_HOME": tmpdir}):
+                extracted = Path(ubol_extension_path())
+                self.assertEqual(
+                    extracted, Path(tmpdir) / "tech_scan" / "ubol" / UBOL_VERSION
+                )
+                manifest = json.loads(
+                    (extracted / "manifest.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(manifest["version"], UBOL_VERSION)
+                self.assertTrue((extracted / "rulesets").is_dir())
+                self.assertTrue((extracted / "img" / "flags-of-the-world").is_dir())
+                self.assertFalse((extracted / "_metadata").exists())
+
+                marker = extracted / ".reuse-marker"
+                marker.write_text("ok", encoding="utf-8")
+                reused = ensure_ubol_extension_dir(extracted)
+                self.assertEqual(reused, extracted)
+                self.assertTrue(marker.exists())
+
         self.assertEqual(
-            browser_extension_identity(True), "extension:ubol:2026.1210.1510"
+            browser_extension_identity(True), f"extension:ubol:{UBOL_VERSION}"
         )
         self.assertEqual(browser_extension_identity(False), "extension:none")
 

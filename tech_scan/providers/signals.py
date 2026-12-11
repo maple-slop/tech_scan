@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser
 
 from tech_scan.html_extract import (
     extract_meta_from_parser,
@@ -14,11 +14,11 @@ from tech_scan.providers.regex_compile import SearchText
 from tech_scan.url_policy import safe_urljoin, same_hostname
 
 
-def _parse_body(body: str) -> HTMLParser | None:
+def _parse_body(body: str) -> LexborHTMLParser | None:
     if not body:
         return None
     try:
-        return HTMLParser(body)
+        return LexborHTMLParser(body)
     except Exception:
         return None
 
@@ -132,7 +132,7 @@ class DetectionSignals:
     script_body_searches: list[SearchText]
     urls: list[str]
     embedded_urls: list[str]
-    _dom_parser: HTMLParser | None = field(default=None, init=False, repr=False)
+    _dom_parser: LexborHTMLParser | None = field(default=None, init=False, repr=False)
 
     @classmethod
     def from_fetch(cls, fetch: FetchResult) -> "DetectionSignals":
@@ -181,5 +181,5 @@ class DetectionSignals:
         return signals
 
     @property
-    def dom_parser(self) -> HTMLParser | None:
+    def dom_parser(self) -> LexborHTMLParser | None:
         return self._dom_parser
