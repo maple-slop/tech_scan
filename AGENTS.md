@@ -37,7 +37,12 @@ uv run -m tech_scan cache dump --output jsonl
 uv run -m tech_scan cache dump --provider all --mode requests
 ```
 
-Fetch modes:
+Subcommands:
+
+- `scan`: reads targets from stdin and runs the scan pipeline. Default `--cache-ttl` is `604800` seconds (7 days); `--cache-ttl 0` (or a negative value) ignores TTL and always uses existing cached rows.
+- `cache dump`: no-network, no-stdin command that enumerates all cached rows in `--db` for the current `FETCH_PROFILE_VERSION` (ignoring proxy and TLS identity), recomputes provider findings, and emits `human` or `jsonl` output. Supports `--mode all|requests|browser` (default `all`) and `--cache-ttl` (default `0`). Does not create a DB file if `--db` does not exist.
+
+Fetch modes (`scan`):
 
 - `requests`: browser-like HTTP request headers, no JavaScript execution.
 - `browser`: Playwright Chromium rendering. Browser concurrency should use the async Playwright path, not shared sync Playwright objects across threads.
@@ -92,7 +97,7 @@ Diagnostics:
 - `tech_scan/models.py`: fetch observations, resolved observations, scan results, findings, and output cache metadata.
 - `tech_scan/normalize.py`: target expansion from stdin input into concrete HTTP/HTTPS URL candidates.
 - `tech_scan/html_extract.py`: shared lightweight HTML extraction for scripts, meta tags, and URL-bearing attributes.
-- `tech_scan/url_policy.py`: shared same-host and redirect URL helpers.
+- `tech_scan/url_policy.py`: shared same-host, same-site, and redirect URL helpers.
 
 Compatibility guidance:
 
@@ -164,7 +169,9 @@ Keep builtin rules conservative and evidence-driven. Each finding should include
 - `dimension`
 - `provider`
 - `confidence`
-- `evidence`
+- `evidence`: structured `Evidence(source, detail, url=None)` items (JSON `{"source", "detail", "url"?}`), shared across `builtin` and `wappalyzergo` using sources `header`, `cookie`, `meta`, `body`, `dom`, `script_url`, `script_body`, `global`, `url`, `embedded_url`, and `implied`.
+
+In builtin rules, `body_detector` inspects primary HTML only (`source="body"`), separate from `script_body_detector` (`source="script_body"`, recording the script `url`). Rules backed solely by cross-site `script_body` evidence (checked via `same_site()`) are capped at confidence `50` so third-party widgets do not masquerade as the site's primary stack. Builtin detectors support opt-in `case_sensitive=True` where case-insensitive matching causes prose or identifier collisions.
 
 `wappalyzergo` uses vendored `projectdiscovery/wappalyzergo` fingerprint JSON and must not shell out to subprocess wrappers. Keep the vendored upstream license and attribution beside the data. Do not expose user-supplied Wappalyzer JSON as a selectable provider; public provider choices are only `builtin`, `wappalyzergo`, and `all`.
 
@@ -224,8 +231,10 @@ Add or update tests for every behavior change. Prefer fake Playwright/browser ob
 
 Protect these behaviors with tests when touched:
 
-- JSONL output stability.
+- JSONL output stability, including structured `Evidence` (`source`, `detail`, optional `url`).
 - Human output includes all JSONL fields.
+- Cross-site `script_body` confidence capping vs same-site scripts and CDN `script_url` matches.
+- `cache dump` offline enumeration across proxies/identities without creating missing DB files.
 - Raw observations stay separate from technologies and do not affect scoring.
 - Cache stores fetch observations and is independent of provider set.
 - Cache policy distinguishes server/target-side negatives from local/client failures.
