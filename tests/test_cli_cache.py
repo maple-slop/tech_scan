@@ -1177,9 +1177,7 @@ class CliCacheTests(unittest.TestCase):
             with patch(
                 "tech_scan.fetch_pipeline.fetch_requests", return_value=cached_fetch
             ):
-                scan_input(
-                    "https://a.example", args_for(db), ["builtin"], ["builtin"]
-                )
+                scan_input("https://a.example", args_for(db), ["builtin"], ["builtin"])
 
             self.sanity_mock.reset_mock()
             stderr = io.StringIO()
@@ -1206,7 +1204,10 @@ class CliCacheTests(unittest.TestCase):
 
             self.assertEqual(skipped, [])
             self.assertEqual(emitted, [])
-            self.assertIn("cache skip: target=https://a.example source=requests", stderr.getvalue())
+            self.assertIn(
+                "cache skip: target=https://a.example source=requests",
+                stderr.getvalue(),
+            )
             self.sanity_mock.assert_not_called()
             fetch_mock.assert_not_called()
 

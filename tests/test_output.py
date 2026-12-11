@@ -1786,9 +1786,7 @@ class OutputTests(unittest.TestCase):
             self.assertEqual([line["url"] for line in lines], ["https://b.example"])
             fetch_mock.assert_called_once()
 
-            with patch(
-                "tech_scan.fetch_pipeline.check_target_ports"
-            ) as sanity_mock:
+            with patch("tech_scan.fetch_pipeline.check_target_ports") as sanity_mock:
                 with patch("tech_scan.fetch_pipeline.fetch_requests") as fetch_mock:
                     with patch(
                         "sys.stdin",
