@@ -39,7 +39,9 @@ BlockingRunner = Callable[..., Awaitable[Any]]
 ResultEmitter = Callable[[ScanResult], None]
 
 
-async def run_blocking_in_thread(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+async def run_blocking_in_thread(
+    func: Callable[..., Any], *args: Any, **kwargs: Any
+) -> Any:
     result_queue: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
 
     def run() -> None:
@@ -69,7 +71,9 @@ async def run_blocking_in_thread(func: Callable[..., Any], *args: Any, **kwargs:
         raise value
 
 
-async def run_blocking_direct(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+async def run_blocking_direct(
+    func: Callable[..., Any], *args: Any, **kwargs: Any
+) -> Any:
     return func(*args, **kwargs)
 
 
@@ -90,7 +94,9 @@ class ScanRunner:
             getattr(args, "verbosity", 0)
         )
         if not hasattr(self.args, "cache"):
-            self.args.cache = "refresh" if getattr(self.args, "refresh", False) else "use"
+            self.args.cache = (
+                "refresh" if getattr(self.args, "refresh", False) else "use"
+            )
         self.providers = (
             providers if providers is not None else build_providers(providers_requested)
         )
@@ -140,8 +146,12 @@ class ScanRunner:
                 if self.args.mode == "auto"
                 else [self.args.mode]
             )
-            resolved = self.fetch_executor.select_cache_only(raw_target, target, sources)
-            findings = self._detect(resolved.observation, resolved.fetch_mode or "cache-only", target)
+            resolved = self.fetch_executor.select_cache_only(
+                raw_target, target, sources
+            )
+            findings = self._detect(
+                resolved.observation, resolved.fetch_mode or "cache-only", target
+            )
         elif self.args.mode in {"requests", "auto"}:
             resolved = await self.fetch_executor.resolve(
                 "requests",
@@ -150,7 +160,9 @@ class ScanRunner:
             )
             findings = self._detect(resolved.observation, "requests", target)
 
-        fallback_reason = self._fallback_reason(resolved.observation if resolved else None, len(findings))
+        fallback_reason = self._fallback_reason(
+            resolved.observation if resolved else None, len(findings)
+        )
         if self._should_run_browser(fallback_reason):
             if fallback_reason:
                 self.diagnostics.log(
@@ -172,8 +184,7 @@ class ScanRunner:
                 resolved = browser_resolved
             if (
                 browser_resolved is not None
-                and
-                self._should_warn_browser_fallback_failed(
+                and self._should_warn_browser_fallback_failed(
                     fallback_reason,
                     browser_resolved.observation,
                 )
@@ -234,7 +245,9 @@ class ScanRunner:
             error=fetch.error,
         )
 
-    def _fallback_reason(self, fetch: FetchObservation | None, findings_count: int) -> str | None:
+    def _fallback_reason(
+        self, fetch: FetchObservation | None, findings_count: int
+    ) -> str | None:
         if self.args.mode != "auto" or fetch is None:
             return None
         if str(fetch.error or "").startswith("sanity check failed:"):
@@ -255,7 +268,10 @@ class ScanRunner:
             self.args.mode == "auto"
             and fallback_reason is not None
             and is_cdn_waf_fallback_reason(fallback_reason)
-            and (browser_fetch.error is not None or not has_useful_response(browser_fetch))
+            and (
+                browser_fetch.error is not None
+                or not has_useful_response(browser_fetch)
+            )
         )
 
     def _detect(self, fetch: FetchResult, mode: str, target: str):
@@ -299,7 +315,9 @@ class ScanRunner:
                 f"auto skipped live browser fallback: target={target} "
                 f"reason={fallback_reason} requests_cached=true browser_cache=miss",
             )
-            auto_observations.append(cached_auto_fallback_skipped_observation(fallback_reason))
+            auto_observations.append(
+                cached_auto_fallback_skipped_observation(fallback_reason)
+            )
             return None
 
         return await self.fetch_executor.resolve(
@@ -318,14 +336,16 @@ def scan_target(
     browser_session: AsyncBrowserPool | None = None,
     providers: list[Provider] | None = None,
 ) -> ScanResult:
-    return asyncio.run(ScanRunner(
-        args,
-        providers_requested,
-        provider_names,
-        browser_session,
-        run_blocking_direct,
-        providers,
-    ).scan_target_async(raw_target, target))
+    return asyncio.run(
+        ScanRunner(
+            args,
+            providers_requested,
+            provider_names,
+            browser_session,
+            run_blocking_direct,
+            providers,
+        ).scan_target_async(raw_target, target)
+    )
 
 
 def scan_input(
@@ -337,14 +357,16 @@ def scan_input(
     emit_result: ResultEmitter | None = None,
     providers: list[Provider] | None = None,
 ) -> list[ScanResult]:
-    return asyncio.run(ScanRunner(
-        args,
-        providers_requested,
-        provider_names,
-        browser_session,
-        run_blocking_direct,
-        providers,
-    ).scan_input_async(raw_target, emit_result))
+    return asyncio.run(
+        ScanRunner(
+            args,
+            providers_requested,
+            provider_names,
+            browser_session,
+            run_blocking_direct,
+            providers,
+        ).scan_input_async(raw_target, emit_result)
+    )
 
 
 async def scan_input_async(

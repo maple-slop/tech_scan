@@ -93,16 +93,25 @@ def check_target_ports(
             )
             address_infos.extend(resolved)
             if diagnostics:
-                diagnostics.log(1, f"sanity resolved: host={target.host} port={port} records={len(resolved)}")
+                diagnostics.log(
+                    1,
+                    f"sanity resolved: host={target.host} port={port} records={len(resolved)}",
+                )
         except socket.gaierror as exc:
             if diagnostics:
-                diagnostics.exception(2, f"sanity DNS failed: host={target.host} port={port}", exc)
-            error = f"sanity check failed: DNS resolution failed for {target.host}: {exc}"
+                diagnostics.exception(
+                    2, f"sanity DNS failed: host={target.host} port={port}", exc
+                )
+            error = (
+                f"sanity check failed: DNS resolution failed for {target.host}: {exc}"
+            )
             return SanityResult(
                 "dns-error",
                 target.host,
                 target.ports,
-                error=exception_with_traceback(exc, error) if include_traceback else error,
+                error=exception_with_traceback(exc, error)
+                if include_traceback
+                else error,
                 traceback=exception_with_traceback(exc, error),
                 attempts=tuple(attempts),
             )
@@ -115,7 +124,9 @@ def check_target_ports(
         try:
             with socket.create_connection((ip, port), timeout=timeout):
                 if diagnostics:
-                    diagnostics.log(1, f"sanity open port: host={target.host} ip={ip} port={port}")
+                    diagnostics.log(
+                        1, f"sanity open port: host={target.host} ip={ip} port={port}"
+                    )
                 return SanityResult(
                     "ok",
                     target.host,
@@ -126,7 +137,9 @@ def check_target_ports(
                 )
         except OSError as exc:
             if diagnostics:
-                diagnostics.log(3, f"sanity connect failed: {attempt}: {short_exception(exc)}")
+                diagnostics.log(
+                    3, f"sanity connect failed: {attempt}: {short_exception(exc)}"
+                )
 
     ports_text = ",".join(str(port) for port in target.ports)
     error = f"sanity check failed: no open port for {target.host} on {ports_text}"

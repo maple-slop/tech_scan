@@ -104,15 +104,21 @@ def _resource_to_json(resource: ResourceObservation) -> dict[str, Any]:
     }
 
 
-def _resource_from_json(data: dict[str, Any], created_at: int, updated_at: int) -> ResourceObservation:
+def _resource_from_json(
+    data: dict[str, Any], created_at: int, updated_at: int
+) -> ResourceObservation:
     return ResourceObservation(
         id=str(data["id"]),
         kind=str(data["kind"]),
         url=str(data["url"]),
         final_url=data.get("final_url"),
         status=data.get("status"),
-        headers={str(key): str(value) for key, value in (data.get("headers") or {}).items()},
-        cookies={str(key): str(value) for key, value in (data.get("cookies") or {}).items()},
+        headers={
+            str(key): str(value) for key, value in (data.get("headers") or {}).items()
+        },
+        cookies={
+            str(key): str(value) for key, value in (data.get("cookies") or {}).items()
+        },
         body=str(data.get("body") or ""),
         parent_id=data.get("parent_id"),
         error=data.get("error"),
@@ -139,7 +145,9 @@ def _observation_to_json(fetch: FetchObservation) -> dict[str, Any]:
     }
 
 
-def _observation_from_json(data: dict[str, Any], target: str, created_at: int, updated_at: int) -> FetchObservation:
+def _observation_from_json(
+    data: dict[str, Any], target: str, created_at: int, updated_at: int
+) -> FetchObservation:
     resources = [
         _resource_from_json(resource, created_at, updated_at)
         for resource in data.get("resources") or []
@@ -156,8 +164,14 @@ def _observation_from_json(data: dict[str, Any], target: str, created_at: int, u
             url=target,
             final_url=data.get("final_url"),
             status=data.get("status"),
-            headers={str(key): str(value) for key, value in (data.get("headers") or {}).items()},
-            cookies={str(key): str(value) for key, value in (data.get("cookies") or {}).items()},
+            headers={
+                str(key): str(value)
+                for key, value in (data.get("headers") or {}).items()
+            },
+            cookies={
+                str(key): str(value)
+                for key, value in (data.get("cookies") or {}).items()
+            },
             body=str(data.get("body") or ""),
             error=data.get("error"),
             cache_created_at=created_at,
@@ -218,8 +232,12 @@ class CacheStore:
         self.close()
 
     @staticmethod
-    def key(target: str, source: str, proxy: str | None, identity: str | None = None) -> str:
-        return "|".join([target, source, proxy or "", identity or "", FETCH_PROFILE_VERSION])
+    def key(
+        target: str, source: str, proxy: str | None, identity: str | None = None
+    ) -> str:
+        return "|".join(
+            [target, source, proxy or "", identity or "", FETCH_PROFILE_VERSION]
+        )
 
     def get(
         self,

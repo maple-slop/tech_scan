@@ -26,7 +26,9 @@ from tech_scan.providers.regex_compile import (
 )
 
 
-def make_fetch(headers=None, cookies=None, body="", globals_=None, url="https://example.com"):
+def make_fetch(
+    headers=None, cookies=None, body="", globals_=None, url="https://example.com"
+):
     document = ResourceObservation(
         id="document:0",
         kind="document",
@@ -187,7 +189,13 @@ class ProviderRegexCompileTests(unittest.TestCase):
         ):
             detector = body_detector("missing", "body marker")
 
-        self.assertEqual(detector(make_fetch(body="hello"), DetectionSignals.from_fetch(make_fetch(body="hello"))), [])
+        self.assertEqual(
+            detector(
+                make_fetch(body="hello"),
+                DetectionSignals.from_fetch(make_fetch(body="hello")),
+            ),
+            [],
+        )
         self.assertEqual(regex.may_match_calls, 1)
         self.assertEqual(regex.search_calls, 0)
 
@@ -223,7 +231,9 @@ def make_fetch_with_resources(
         body=body,
         mode="requests",
         browser_globals=globals_ or [],
-        script_srcs=[resource.url for resource in all_resources if resource.kind == "script"],
+        script_srcs=[
+            resource.url for resource in all_resources if resource.kind == "script"
+        ],
         resources=all_resources,
         primary_resource_id=document.id,
     )
@@ -334,25 +344,71 @@ class ProviderTests(unittest.TestCase):
 
     def test_builtin_detects_common_cms_markers(self):
         fixtures = [
-            ("WordPress", make_fetch(body='<link rel="stylesheet" href="/wp-content/themes/app/style.css">')),
-            ("Drupal", make_fetch(headers={"X-Generator": "Drupal 10 (https://www.drupal.org)"})),
-            ("Joomla", make_fetch(body='<meta name="generator" content="Joomla! - Open Source Content Management">')),
-            ("TYPO3", make_fetch(body='<script src="/typo3conf/ext/site/Resources/Public/app.js"></script>')),
-            ("Liferay", make_fetch(headers={"Liferay-Portal": "Liferay Digital Experience Platform 7.4"})),
-            ("Magento", make_fetch(body='<script type="text/x-magento-init">{"*":{}}</script>')),
-            ("Shopware", make_fetch(body='<meta name="application-name" content="Shopware">')),
-            ("Adobe Experience Manager", make_fetch(body='<script src="/etc.clientlibs/site/clientlibs/clientlib-base.js"></script>')),
+            (
+                "WordPress",
+                make_fetch(
+                    body='<link rel="stylesheet" href="/wp-content/themes/app/style.css">'
+                ),
+            ),
+            (
+                "Drupal",
+                make_fetch(
+                    headers={"X-Generator": "Drupal 10 (https://www.drupal.org)"}
+                ),
+            ),
+            (
+                "Joomla",
+                make_fetch(
+                    body='<meta name="generator" content="Joomla! - Open Source Content Management">'
+                ),
+            ),
+            (
+                "TYPO3",
+                make_fetch(
+                    body='<script src="/typo3conf/ext/site/Resources/Public/app.js"></script>'
+                ),
+            ),
+            (
+                "Liferay",
+                make_fetch(
+                    headers={
+                        "Liferay-Portal": "Liferay Digital Experience Platform 7.4"
+                    }
+                ),
+            ),
+            (
+                "Magento",
+                make_fetch(body='<script type="text/x-magento-init">{"*":{}}</script>'),
+            ),
+            (
+                "Shopware",
+                make_fetch(body='<meta name="application-name" content="Shopware">'),
+            ),
+            (
+                "Adobe Experience Manager",
+                make_fetch(
+                    body='<script src="/etc.clientlibs/site/clientlibs/clientlib-base.js"></script>'
+                ),
+            ),
             ("Sitecore", make_fetch(cookies={"SC_ANALYTICS_GLOBAL_COOKIE": "abc"})),
             ("Umbraco", make_fetch(headers={"X-Umbraco-Version": "13.0.0"})),
             ("Ghost", make_fetch(body='<meta name="generator" content="Ghost 5.0">')),
-            ("Webflow", make_fetch(body='<html data-wf-site="abc" data-wf-page="def"></html>')),
+            (
+                "Webflow",
+                make_fetch(body='<html data-wf-site="abc" data-wf-page="def"></html>'),
+            ),
             ("Craft CMS", make_fetch(headers={"X-Powered-By": "Craft CMS"})),
-            ("Sitefinity", make_fetch(body="<script>Telerik.Sitefinity = {};</script>")),
+            (
+                "Sitefinity",
+                make_fetch(body="<script>Telerik.Sitefinity = {};</script>"),
+            ),
         ]
 
         for expected, fetch in fixtures:
             with self.subTest(expected=expected):
-                by_name = {finding.name: finding for finding in BuiltinProvider().detect(fetch)}
+                by_name = {
+                    finding.name: finding for finding in BuiltinProvider().detect(fetch)
+                }
 
                 self.assertIn(expected, by_name)
                 self.assertEqual(by_name[expected].dimension, "cms")
@@ -367,11 +423,7 @@ class ProviderTests(unittest.TestCase):
         )
 
         detected = BuiltinProvider().detect(fetch)
-        cms_names = {
-            finding.name
-            for finding in detected
-            if finding.dimension == "cms"
-        }
+        cms_names = {finding.name for finding in detected if finding.dimension == "cms"}
 
         self.assertEqual(cms_names, set())
 
@@ -513,9 +565,17 @@ class ProviderTests(unittest.TestCase):
             ({"Server": "Caddy"}, "Caddy", "Server: Caddy"),
             ({"Server": "lighttpd/1.4.76"}, "lighttpd", "Server: lighttpd/1.4.76"),
             ({"Server": "gunicorn/22.0.0"}, "gunicorn", "Server: gunicorn/22.0.0"),
-            ({"Server": "Werkzeug/3.0.0 Python/3.12"}, "Werkzeug", "Server: Werkzeug/3.0.0 Python/3.12"),
+            (
+                {"Server": "Werkzeug/3.0.0 Python/3.12"},
+                "Werkzeug",
+                "Server: Werkzeug/3.0.0 Python/3.12",
+            ),
             ({"Server": "CherryPy/18.9.0"}, "CherryPy", "Server: CherryPy/18.9.0"),
-            ({"Server": "WebLogic Server 14"}, "WebLogic", "Server: WebLogic Server 14"),
+            (
+                {"Server": "WebLogic Server 14"},
+                "WebLogic",
+                "Server: WebLogic Server 14",
+            ),
             ({"Server": "GSE"}, "OpenGSE", "Server: GSE"),
             ({"Server": "BigIP"}, "F5 BIG-IP", "Server: BigIP"),
             ({"X-CDN": "Imperva"}, "Imperva", "X-CDN: Imperva"),
@@ -528,13 +588,22 @@ class ProviderTests(unittest.TestCase):
 
         for headers, expected, evidence in cases:
             with self.subTest(expected=expected):
-                by_name = {finding.name: finding for finding in BuiltinProvider().detect(make_fetch(headers=headers))}
+                by_name = {
+                    finding.name: finding
+                    for finding in BuiltinProvider().detect(make_fetch(headers=headers))
+                }
                 self.assertIn(expected, by_name)
-                self.assertIn(Evidence(source="header", detail=evidence), by_name[expected].evidence)
+                self.assertIn(
+                    Evidence(source="header", detail=evidence),
+                    by_name[expected].evidence,
+                )
 
     def test_builtin_detects_wappalyzer_informed_backend_signatures(self):
         cases = [
-            (make_fetch(headers={"Server": "Werkzeug/3.0.0 Python/3.12"}), {"Flask", "Python"}),
+            (
+                make_fetch(headers={"Server": "Werkzeug/3.0.0 Python/3.12"}),
+                {"Flask", "Python"},
+            ),
             (make_fetch(headers={"Server": "Ruby/3.3.0"}), {"Ruby"}),
             (make_fetch(headers={"X-Powered-By": "Koa"}), {"Koa", "Node.js"}),
             (make_fetch(headers={"X-Powered-By": "hono"}), {"Hono", "Node.js"}),
@@ -546,7 +615,13 @@ class ProviderTests(unittest.TestCase):
             (make_fetch(cookies={"cakephp": "1"}), {"CakePHP", "PHP"}),
             (make_fetch(cookies={"yii_csrf_token": "1"}), {"Yii", "PHP"}),
             (make_fetch(body='<div wire:click="save"></div>'), {"Livewire", "PHP"}),
-            (make_fetch(cookies={"CFTOKEN": "secret"}, body='<script src="/cfajax/foo.js"></script>'), {"Adobe ColdFusion"}),
+            (
+                make_fetch(
+                    cookies={"CFTOKEN": "secret"},
+                    body='<script src="/cfajax/foo.js"></script>',
+                ),
+                {"Adobe ColdFusion"},
+            ),
         ]
 
         for fetch, expected in cases:
@@ -558,17 +633,39 @@ class ProviderTests(unittest.TestCase):
             (make_fetch(body='<app-root ng-version="17.0.0"></app-root>'), "Angular"),
             (make_fetch(body='<html ng-app="app"></html>'), "AngularJS"),
             (make_fetch(body='<div x-data="{open:false}"></div>'), "Alpine.js"),
-            (make_fetch(body='<meta name="generator" content="Astro v4.0.0">'), "Astro"),
-            (make_fetch(body='<astro-island component-url="/_astro/Header.js"></astro-island>'), "Astro"),
-            (make_fetch(body='<main data-astro-cid-abcd1234></main>'), "Astro"),
-            (make_fetch(body='<script type="module" src="/_astro/page.DtSnzKYu.js"></script>'), "Astro"),
             (
-                make_fetch_with_resources(
-                    resources=[script_resource(url="https://example.com/_astro/page.DtSnzKYu.js")]
+                make_fetch(body='<meta name="generator" content="Astro v4.0.0">'),
+                "Astro",
+            ),
+            (
+                make_fetch(
+                    body='<astro-island component-url="/_astro/Header.js"></astro-island>'
                 ),
                 "Astro",
             ),
-            (make_fetch(body='<a href="/guide/v10/getting-started#aliasing-react-to-preact">preact/compat</a>'), "Preact"),
+            (make_fetch(body="<main data-astro-cid-abcd1234></main>"), "Astro"),
+            (
+                make_fetch(
+                    body='<script type="module" src="/_astro/page.DtSnzKYu.js"></script>'
+                ),
+                "Astro",
+            ),
+            (
+                make_fetch_with_resources(
+                    resources=[
+                        script_resource(
+                            url="https://example.com/_astro/page.DtSnzKYu.js"
+                        )
+                    ]
+                ),
+                "Astro",
+            ),
+            (
+                make_fetch(
+                    body='<a href="/guide/v10/getting-started#aliasing-react-to-preact">preact/compat</a>'
+                ),
+                "Preact",
+            ),
             (
                 make_fetch_with_resources(
                     resources=[
@@ -582,7 +679,9 @@ class ProviderTests(unittest.TestCase):
             ),
             (
                 make_fetch_with_resources(
-                    resources=[script_resource(url="https://cdn.example/preact.module.js")]
+                    resources=[
+                        script_resource(url="https://cdn.example/preact.module.js")
+                    ]
                 ),
                 "Preact",
             ),
@@ -600,7 +699,9 @@ class ProviderTests(unittest.TestCase):
             ),
             (
                 make_fetch_with_resources(
-                    resources=[script_resource(url="https://cdn.example/solid-js/web.js")]
+                    resources=[
+                        script_resource(url="https://cdn.example/solid-js/web.js")
+                    ]
                 ),
                 "SolidJS",
             ),
@@ -612,7 +713,9 @@ class ProviderTests(unittest.TestCase):
             ),
             (
                 make_fetch_with_resources(
-                    resources=[script_resource(url="https://example.com/build/q-naDMFAHy.js")]
+                    resources=[
+                        script_resource(url="https://example.com/build/q-naDMFAHy.js")
+                    ]
                 ),
                 "Qwik",
             ),
@@ -621,7 +724,7 @@ class ProviderTests(unittest.TestCase):
                     resources=[
                         script_resource(
                             url="https://example.com/build/app.js",
-                            body='const qEvents=[];const loggedQrls=new Set();node._qwikjson_=true;',
+                            body="const qEvents=[];const loggedQrls=new Set();node._qwikjson_=true;",
                         )
                     ],
                 ),
@@ -631,9 +734,22 @@ class ProviderTests(unittest.TestCase):
             (make_fetch(body='<script src="/htmx.min.js"></script>'), "htmx"),
             (make_fetch(body='<link rel="import" href="/polymer.html">'), "Polymer"),
             (make_fetch(globals_=["__remixContext"]), "Remix"),
-            (make_fetch(body='<script type="application/json" id="rmx-data"></script>'), "Remix"),
-            (make_fetch(body='<meta name="generator" content="SvelteKit">'), "SvelteKit"),
-            (make_fetch(body='<script type="module" src="/_app/immutable/start.js"></script>'), "SvelteKit"),
+            (
+                make_fetch(
+                    body='<script type="application/json" id="rmx-data"></script>'
+                ),
+                "Remix",
+            ),
+            (
+                make_fetch(body='<meta name="generator" content="SvelteKit">'),
+                "SvelteKit",
+            ),
+            (
+                make_fetch(
+                    body='<script type="module" src="/_app/immutable/start.js"></script>'
+                ),
+                "SvelteKit",
+            ),
             (make_fetch(headers={"X-Powered-By": "Next.js"}), "Next.js"),
         ]
 
@@ -642,7 +758,9 @@ class ProviderTests(unittest.TestCase):
                 self.assertIn(expected, names(BuiltinProvider().detect(fetch)))
 
         sveltekit = BuiltinProvider().detect(
-            make_fetch(body='<script type="module" src="/_app/immutable/start.js"></script>')
+            make_fetch(
+                body='<script type="module" src="/_app/immutable/start.js"></script>'
+            )
         )
         self.assertLessEqual({"SvelteKit", "Svelte"}, names(sveltekit))
 
@@ -686,12 +804,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_builtin_frontend_signatures_avoid_live_reference_false_positives(self):
         fetch = make_fetch_with_resources(
-            body=(
-                "<main>"
-                "goto-cooking-app-download "
-                "__sveltekit_f9vr8a "
-                "</main>"
-            ),
+            body=("<main>goto-cooking-app-download __sveltekit_f9vr8a </main>"),
             resources=[
                 script_resource(
                     url="https://example.com/chunk.js",
@@ -743,7 +856,9 @@ class ProviderTests(unittest.TestCase):
 
     def test_builtin_implied_runtime_does_not_come_from_generic_headers(self):
         generic = BuiltinProvider().detect(
-            make_fetch(headers={"X-Powered-By": "SomethingCustom", "Server": "WeirdServer/9.9"})
+            make_fetch(
+                headers={"X-Powered-By": "SomethingCustom", "Server": "WeirdServer/9.9"}
+            )
         )
 
         detected_names = names(generic)
@@ -821,7 +936,9 @@ class ProviderTests(unittest.TestCase):
     def test_provider_factory_all_includes_wappalyzergo(self):
         providers = build_providers(["all"])
 
-        self.assertLessEqual({"builtin", "wappalyzergo"}, {provider.name for provider in providers})
+        self.assertLessEqual(
+            {"builtin", "wappalyzergo"}, {provider.name for provider in providers}
+        )
 
     def test_wappalyzer_pattern_metadata_affects_provider_confidence(self):
         provider = WappalyzerGoProvider(
@@ -860,7 +977,9 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("https://other.test/index.php", signals.embedded_urls)
 
     def test_detection_signals_reuses_parser_for_dom_access(self):
-        with patch.object(provider_signals, "_parse_body", wraps=provider_signals._parse_body) as parse_mock:
+        with patch.object(
+            provider_signals, "_parse_body", wraps=provider_signals._parse_body
+        ) as parse_mock:
             signals = DetectionSignals.from_fetch(make_fetch(body="<main></main>"))
             self.assertEqual(signals.body, "<main></main>")
             parser = signals.dom_parser
@@ -886,7 +1005,9 @@ class ProviderTests(unittest.TestCase):
             "from_value",
             side_effect=AssertionError("pattern reparsed during detect"),
         ):
-            detected = provider.detect(make_fetch(body='<script src="/react.js"></script>'))
+            detected = provider.detect(
+                make_fetch(body='<script src="/react.js"></script>')
+            )
 
         self.assertEqual(names(detected), {"React"})
 
@@ -901,7 +1022,9 @@ class ProviderTests(unittest.TestCase):
             }
         )
 
-        with patch.object(provider, "_detect_app", wraps=provider._detect_app) as detect_mock:
+        with patch.object(
+            provider, "_detect_app", wraps=provider._detect_app
+        ) as detect_mock:
             detected = provider.detect(
                 make_fetch(headers={"Server": "cloudflare"}, body="html-only-marker")
             )
@@ -949,8 +1072,13 @@ class ProviderTests(unittest.TestCase):
         by_name = {finding.name: finding for finding in detected}
 
         self.assertIn("Hybrid", by_name)
-        self.assertIn(Evidence(source="header", detail="Server: hybrid"), by_name["Hybrid"].evidence)
-        self.assertIn(Evidence(source="body", detail="html"), by_name["Hybrid"].evidence)
+        self.assertIn(
+            Evidence(source="header", detail="Server: hybrid"),
+            by_name["Hybrid"].evidence,
+        )
+        self.assertIn(
+            Evidence(source="body", detail="html"), by_name["Hybrid"].evidence
+        )
 
     def test_wappalyzergo_script_src_gates_js_body_matching(self):
         provider = WappalyzerGoProvider(
@@ -986,7 +1114,10 @@ class ProviderTests(unittest.TestCase):
             by_name["Script Gated"].evidence,
         )
         self.assertFalse(
-            any(item.source == "script_body" for item in by_name["Script Gated"].evidence)
+            any(
+                item.source == "script_body"
+                for item in by_name["Script Gated"].evidence
+            )
         )
 
     def test_wappalyzergo_script_src_allows_matching_script_body(self):
@@ -1015,7 +1146,9 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("Script Gated", by_name)
         self.assertEqual(by_name["Script Gated"].confidence, 90)
         self.assertIn(
-            Evidence(source="script_body", detail="js", url="https://example.com/target.js"),
+            Evidence(
+                source="script_body", detail="js", url="https://example.com/target.js"
+            ),
             by_name["Script Gated"].evidence,
         )
 
@@ -1023,7 +1156,7 @@ class ProviderTests(unittest.TestCase):
         apps = {
             f"Unrelated {index}": {
                 "cats": [12],
-                "scriptSrc": [fr"unrelated-{index}\.js"],
+                "scriptSrc": [rf"unrelated-{index}\.js"],
                 "js": "UnrelatedRuntime",
             }
             for index in range(25)
@@ -1034,8 +1167,12 @@ class ProviderTests(unittest.TestCase):
         }
         provider = WappalyzerGoProvider({"apps": apps})
 
-        with patch.object(provider, "_detect_app", wraps=provider._detect_app) as detect_mock:
-            detected = provider.detect(make_fetch(body='<script src="/target.js"></script>'))
+        with patch.object(
+            provider, "_detect_app", wraps=provider._detect_app
+        ) as detect_mock:
+            detected = provider.detect(
+                make_fetch(body='<script src="/target.js"></script>')
+            )
 
         considered = {call.args[0].name for call in detect_mock.call_args_list}
         self.assertEqual(considered, {"Target"})
@@ -1059,9 +1196,13 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(hasattr(compiled, "__dict__"))
         self.assertIsInstance(compiled.regex, LazySearchPattern)
         self.assertIsNone(compiled.regex._regex)
-        self.assertEqual(provider.detect(make_fetch(body='<script src="/target.js"></script>')), [])
+        self.assertEqual(
+            provider.detect(make_fetch(body='<script src="/target.js"></script>')), []
+        )
         self.assertIsNone(compiled.regex._regex)
-        self.assertEqual(compiled.regex.required_literal, "definitely-absent-library.js")
+        self.assertEqual(
+            compiled.regex.required_literal, "definitely-absent-library.js"
+        )
 
     def test_wappalyzergo_runtime_match_context_is_slotted(self):
         context = wappalyzer_engine._DetectionMatchContext()
@@ -1083,7 +1224,11 @@ class ProviderTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            names(provider.detect(make_fetch(body='<script src="/vendor/c3.js"></script>'))),
+            names(
+                provider.detect(
+                    make_fetch(body='<script src="/vendor/c3.js"></script>')
+                )
+            ),
             {"C3.js"},
         )
         compiled = provider.compiled_apps["C3.js"].script_src[0]
@@ -1124,12 +1269,17 @@ class ProviderTests(unittest.TestCase):
             }
         )
 
-        detected = provider.detect(make_fetch(body='<main class="page svelte-abc"></main>'))
+        detected = provider.detect(
+            make_fetch(body='<main class="page svelte-abc"></main>')
+        )
         by_name = {finding.name: finding for finding in detected}
 
         self.assertIn("Svelte", by_name)
         self.assertEqual(by_name["Svelte"].confidence, 88)
-        self.assertIn(Evidence(source="dom", detail="[class*='svelte-']"), by_name["Svelte"].evidence)
+        self.assertIn(
+            Evidence(source="dom", detail="[class*='svelte-']"),
+            by_name["Svelte"].evidence,
+        )
 
     def test_wappalyzergo_dom_text_matches_selected_node_text(self):
         provider = WappalyzerGoProvider(
@@ -1137,14 +1287,18 @@ class ProviderTests(unittest.TestCase):
                 "apps": {
                     "Apereo CAS": {
                         "cats": [18],
-                        "dom": {"head > title": {"text": "Central Authentication Service"}},
+                        "dom": {
+                            "head > title": {"text": "Central Authentication Service"}
+                        },
                     }
                 }
             }
         )
 
         detected = provider.detect(
-            make_fetch(body="<html><head><title>CAS - Central Authentication Service</title></head></html>")
+            make_fetch(
+                body="<html><head><title>CAS - Central Authentication Service</title></head></html>"
+            )
         )
 
         self.assertIn("Apereo CAS", names(detected))
@@ -1155,13 +1309,19 @@ class ProviderTests(unittest.TestCase):
                 "apps": {
                     "Angular": {
                         "cats": [12],
-                        "dom": {"[ng-version]": {"attributes": {"ng-version": r"^17\.\;confidence:91"}}},
+                        "dom": {
+                            "[ng-version]": {
+                                "attributes": {"ng-version": r"^17\.\;confidence:91"}
+                            }
+                        },
                     }
                 }
             }
         )
 
-        detected = provider.detect(make_fetch(body='<app-root ng-version="17.3.2"></app-root>'))
+        detected = provider.detect(
+            make_fetch(body='<app-root ng-version="17.3.2"></app-root>')
+        )
         by_name = {finding.name: finding for finding in detected}
 
         self.assertIn("Angular", by_name)
@@ -1189,11 +1349,15 @@ class ProviderTests(unittest.TestCase):
             }
         )
 
-        detected = provider.detect(make_fetch(body="<body><a href='/post'>post</a></body>"))
+        detected = provider.detect(
+            make_fetch(body="<body><a href='/post'>post</a></body>")
+        )
 
         self.assertEqual(detected, [])
 
-    def test_wappalyzergo_dom_direct_attribute_key_matches_selected_node_attributes(self):
+    def test_wappalyzergo_dom_direct_attribute_key_matches_selected_node_attributes(
+        self,
+    ):
         provider = WappalyzerGoProvider(
             {
                 "apps": {
@@ -1206,7 +1370,9 @@ class ProviderTests(unittest.TestCase):
         )
 
         detected = provider.detect(
-            make_fetch(body='<img class="hero" src="https://cdn.getyourguide.com/tour.jpg">')
+            make_fetch(
+                body='<img class="hero" src="https://cdn.getyourguide.com/tour.jpg">'
+            )
         )
 
         self.assertIn("GetYourGuide", names(detected))
@@ -1237,7 +1403,9 @@ class ProviderTests(unittest.TestCase):
                 "apps": {
                     "React": {
                         "cats": [12],
-                        "dom": {"body > div": {"properties": {"_reactRootContainer": ""}}},
+                        "dom": {
+                            "body > div": {"properties": {"_reactRootContainer": ""}}
+                        },
                     }
                 }
             }
@@ -1264,7 +1432,9 @@ class ProviderTests(unittest.TestCase):
                 self.assertIn(expected, names(detected))
 
     def test_asp_suffix_does_not_identify_aspnet(self):
-        detected = BuiltinProvider().detect(make_fetch(url="https://example.com/default.asp"))
+        detected = BuiltinProvider().detect(
+            make_fetch(url="https://example.com/default.asp")
+        )
 
         self.assertIn("Classic ASP", names(detected))
         self.assertNotIn("ASP.NET", names(detected))
@@ -1281,7 +1451,9 @@ class ProviderTests(unittest.TestCase):
 
         self.assertIn("ASP.NET", by_name)
         self.assertIn("ASP.NET Web Forms", by_name)
-        self.assertGreater(by_name["ASP.NET Web Forms"].confidence, by_name["ASP.NET"].confidence)
+        self.assertGreater(
+            by_name["ASP.NET Web Forms"].confidence, by_name["ASP.NET"].confidence
+        )
 
     def test_aspnet_x_powered_by_is_generic_not_core(self):
         fetch = make_fetch(
@@ -1298,8 +1470,14 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("Microsoft IIS", detected_names)
         self.assertNotIn("ASP.NET Core", detected_names)
         by_name = {finding.name: finding for finding in detected}
-        self.assertIn(Evidence(source="header", detail="Server: Microsoft-IIS/10.0"), by_name["Microsoft IIS"].evidence)
-        self.assertIn(Evidence(source="header", detail="X-Powered-By: ASP.NET"), by_name["ASP.NET"].evidence)
+        self.assertIn(
+            Evidence(source="header", detail="Server: Microsoft-IIS/10.0"),
+            by_name["Microsoft IIS"].evidence,
+        )
+        self.assertIn(
+            Evidence(source="header", detail="X-Powered-By: ASP.NET"),
+            by_name["ASP.NET"].evidence,
+        )
 
     def test_aspnet_core_detects_kestrel_and_core_cookie(self):
         detected = BuiltinProvider().detect(
@@ -1311,8 +1489,14 @@ class ProviderTests(unittest.TestCase):
         by_name = {finding.name: finding for finding in detected}
 
         self.assertIn("ASP.NET Core", by_name)
-        self.assertIn(Evidence(source="header", detail="Server: Kestrel"), by_name["ASP.NET Core"].evidence)
-        self.assertIn(Evidence(source="cookie", detail=".AspNetCore.Session"), by_name["ASP.NET Core"].evidence)
+        self.assertIn(
+            Evidence(source="header", detail="Server: Kestrel"),
+            by_name["ASP.NET Core"].evidence,
+        )
+        self.assertIn(
+            Evidence(source="cookie", detail=".AspNetCore.Session"),
+            by_name["ASP.NET Core"].evidence,
+        )
 
     def test_laravel_cookie_and_csrf_markers(self):
         fetch = make_fetch(
@@ -1329,7 +1513,10 @@ class ProviderTests(unittest.TestCase):
 
         self.assertIn("PHP", by_name)
         self.assertIn("Laravel", by_name)
-        self.assertIn(Evidence(source="cookie", detail="laravel encrypted cookie"), by_name["Laravel"].evidence)
+        self.assertIn(
+            Evidence(source="cookie", detail="laravel encrypted cookie"),
+            by_name["Laravel"].evidence,
+        )
         self.assertNotIn(
             "eyJpdiI6ImFhYSIsInZhbHVlIjoiYmJiIn0=",
             "\n".join(item.detail for item in by_name["Laravel"].evidence),
@@ -1355,7 +1542,9 @@ class ProviderTests(unittest.TestCase):
             )
         )
         error_page = BuiltinProvider().detect(
-            make_fetch(body="Laravel Framework 11.0 Whoops, looks like something went wrong")
+            make_fetch(
+                body="Laravel Framework 11.0 Whoops, looks like something went wrong"
+            )
         )
 
         self.assertNotIn("Laravel", names(marketing))
@@ -1377,25 +1566,47 @@ class ProviderTests(unittest.TestCase):
         by_name = {finding.name: finding for finding in detected}
 
         self.assertIn("Ruby on Rails", by_name)
-        self.assertIn(Evidence(source="body", detail="rails csrf param meta"), by_name["Ruby on Rails"].evidence)
-        self.assertIn(Evidence(source="body", detail="rails asset pipeline script"), by_name["Ruby on Rails"].evidence)
         self.assertIn(
-            Evidence(source="header", detail="X-Powered-By: Phusion Passenger (mod_rails/mod_rack) 3.0.19"),
+            Evidence(source="body", detail="rails csrf param meta"),
             by_name["Ruby on Rails"].evidence,
         )
-        self.assertIn(Evidence(source="cookie", detail="_session_id"), by_name["Ruby on Rails"].evidence)
-        self.assertIn(Evidence(source="global", detail="_rails_loaded"), by_name["Ruby on Rails"].evidence)
+        self.assertIn(
+            Evidence(source="body", detail="rails asset pipeline script"),
+            by_name["Ruby on Rails"].evidence,
+        )
+        self.assertIn(
+            Evidence(
+                source="header",
+                detail="X-Powered-By: Phusion Passenger (mod_rails/mod_rack) 3.0.19",
+            ),
+            by_name["Ruby on Rails"].evidence,
+        )
+        self.assertIn(
+            Evidence(source="cookie", detail="_session_id"),
+            by_name["Ruby on Rails"].evidence,
+        )
+        self.assertIn(
+            Evidence(source="global", detail="_rails_loaded"),
+            by_name["Ruby on Rails"].evidence,
+        )
 
     def test_phusion_passenger_header_detects_passenger_and_rails(self):
         detected = BuiltinProvider().detect(
-            make_fetch(headers={"X-Powered-By": "Phusion Passenger (mod_rails/mod_rack) 3.0.19"})
+            make_fetch(
+                headers={
+                    "X-Powered-By": "Phusion Passenger (mod_rails/mod_rack) 3.0.19"
+                }
+            )
         )
         by_name = {finding.name: finding for finding in detected}
 
         self.assertIn("Phusion Passenger", by_name)
         self.assertIn("Ruby on Rails", by_name)
         self.assertIn(
-            Evidence(source="header", detail="X-Powered-By: Phusion Passenger (mod_rails/mod_rack) 3.0.19"),
+            Evidence(
+                source="header",
+                detail="X-Powered-By: Phusion Passenger (mod_rails/mod_rack) 3.0.19",
+            ),
             by_name["Phusion Passenger"].evidence,
         )
 
@@ -1418,7 +1629,9 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("JSP", by_name)
         self.assertNotIn("ASP.NET", by_name)
         self.assertIn(
-            Evidence(source="embedded_url", detail="https://example.com/admin/index.php"),
+            Evidence(
+                source="embedded_url", detail="https://example.com/admin/index.php"
+            ),
             by_name["PHP"].evidence,
         )
 
@@ -1432,8 +1645,13 @@ class ProviderTests(unittest.TestCase):
             body='Whitelabel Error Page <input type="hidden" name="_csrf" value="abc">',
         )
 
-        self.assertLessEqual({"JavaServer Faces", "Java EE/Jakarta EE"}, names(BuiltinProvider().detect(jsf)))
-        self.assertLessEqual({"Spring", "Spring Security"}, names(BuiltinProvider().detect(spring)))
+        self.assertLessEqual(
+            {"JavaServer Faces", "Java EE/Jakarta EE"},
+            names(BuiltinProvider().detect(jsf)),
+        )
+        self.assertLessEqual(
+            {"Spring", "Spring Security"}, names(BuiltinProvider().detect(spring))
+        )
 
     def test_java_ee_does_not_match_random_jsf_substrings(self):
         detected = BuiltinProvider().detect(
@@ -1453,7 +1671,9 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("Ruby on Rails", detected_names)
 
     def test_suffix_only_has_lower_confidence_than_framework_markers(self):
-        suffix_only = BuiltinProvider().detect(make_fetch(url="https://example.com/default.aspx"))
+        suffix_only = BuiltinProvider().detect(
+            make_fetch(url="https://example.com/default.aspx")
+        )
         web_forms = BuiltinProvider().detect(
             make_fetch(
                 url="https://example.com/default.aspx",
@@ -1461,8 +1681,12 @@ class ProviderTests(unittest.TestCase):
             )
         )
 
-        aspnet_suffix = next(finding for finding in suffix_only if finding.name == "ASP.NET")
-        forms_marker = next(finding for finding in web_forms if finding.name == "ASP.NET Web Forms")
+        aspnet_suffix = next(
+            finding for finding in suffix_only if finding.name == "ASP.NET"
+        )
+        forms_marker = next(
+            finding for finding in web_forms if finding.name == "ASP.NET Web Forms"
+        )
         self.assertLess(aspnet_suffix.confidence, forms_marker.confidence)
 
     def test_wappalyzergo_provider_matches_supported_fields_and_implies(self):
@@ -1507,10 +1731,20 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("Stripe", by_name)
         self.assertEqual(by_name["Express"].confidence, 90)
         self.assertEqual(by_name["Node.js"].confidence, 70)
-        self.assertIn(Evidence(source="header", detail="X-Powered-By: Express"), by_name["Express"].evidence)
-        self.assertIn(Evidence(source="implied", detail="Express"), by_name["Node.js"].evidence)
-        self.assertIn(Evidence(source="script_url", detail="/assets/react.min.js"), by_name["React"].evidence)
-        self.assertIn(Evidence(source="meta", detail="csrf-token"), by_name["Laravel"].evidence)
+        self.assertIn(
+            Evidence(source="header", detail="X-Powered-By: Express"),
+            by_name["Express"].evidence,
+        )
+        self.assertIn(
+            Evidence(source="implied", detail="Express"), by_name["Node.js"].evidence
+        )
+        self.assertIn(
+            Evidence(source="script_url", detail="/assets/react.min.js"),
+            by_name["React"].evidence,
+        )
+        self.assertIn(
+            Evidence(source="meta", detail="csrf-token"), by_name["Laravel"].evidence
+        )
 
     def test_wappalyzergo_provider_uses_categories_data_names(self):
         provider = WappalyzerGoProvider(
@@ -1544,10 +1778,7 @@ class ProviderTests(unittest.TestCase):
 
         detected = provider.detect(
             make_fetch(
-                body=(
-                    '<meta name="generator" content="WordPress 6.0">'
-                    "analytics-tool"
-                )
+                body=('<meta name="generator" content="WordPress 6.0">analytics-tool')
             )
         )
         by_name = {finding.name: finding for finding in detected}
@@ -1566,7 +1797,9 @@ class ProviderTests(unittest.TestCase):
 
         apache = next(finding for finding in merged if finding.name == "Apache")
         self.assertEqual(apache.provider, "builtin,wappalyzergo")
-        self.assertEqual(apache.evidence, [Evidence(source="header", detail="Server: Apache")])
+        self.assertEqual(
+            apache.evidence, [Evidence(source="header", detail="Server: Apache")]
+        )
 
     def test_coldfusion_does_not_false_positive_on_external_cfm_url_in_script(self):
         fetch = make_fetch_with_resources(
@@ -1586,10 +1819,15 @@ class ProviderTests(unittest.TestCase):
             url="https://example.com/",
             body='<a href="/portal/index.cfm?id=1">Portal</a>',
         )
-        by_name = {finding.name: finding for finding in BuiltinProvider().detect(same_host_cfm)}
+        by_name = {
+            finding.name: finding for finding in BuiltinProvider().detect(same_host_cfm)
+        }
         self.assertIn("Adobe ColdFusion", by_name)
         self.assertIn(
-            Evidence(source="embedded_url", detail="https://example.com/portal/index.cfm?id=1"),
+            Evidence(
+                source="embedded_url",
+                detail="https://example.com/portal/index.cfm?id=1",
+            ),
             by_name["Adobe ColdFusion"].evidence,
         )
 
@@ -1618,13 +1856,19 @@ class ProviderTests(unittest.TestCase):
         by_name = {finding.name: finding for finding in provider.detect(fetch)}
 
         self.assertIn("DemoJS", by_name)
-        self.assertIn(Evidence(source="global", detail="DemoRuntime"), by_name["DemoJS"].evidence)
         self.assertIn(
-            Evidence(source="script_body", detail="js", url="https://example.com/demo.js"),
+            Evidence(source="global", detail="DemoRuntime"), by_name["DemoJS"].evidence
+        )
+        self.assertIn(
+            Evidence(
+                source="script_body", detail="js", url="https://example.com/demo.js"
+            ),
             by_name["DemoJS"].evidence,
         )
 
-    def test_cross_site_script_body_is_capped_while_same_site_and_cdn_script_url_keep_score(self):
+    def test_cross_site_script_body_is_capped_while_same_site_and_cdn_script_url_keep_score(
+        self,
+    ):
         third_party_widget = make_fetch_with_resources(
             url="https://app.example.com/",
             body="<html></html>",
@@ -1657,13 +1901,19 @@ class ProviderTests(unittest.TestCase):
         )
 
         widget_react = next(
-            finding for finding in BuiltinProvider().detect(third_party_widget) if finding.name == "React"
+            finding
+            for finding in BuiltinProvider().detect(third_party_widget)
+            if finding.name == "React"
         )
         cdn_react = next(
-            finding for finding in BuiltinProvider().detect(same_site_cdn) if finding.name == "React"
+            finding
+            for finding in BuiltinProvider().detect(same_site_cdn)
+            if finding.name == "React"
         )
         cdn_jquery = next(
-            finding for finding in BuiltinProvider().detect(public_cdn_library) if finding.name == "jQuery"
+            finding
+            for finding in BuiltinProvider().detect(public_cdn_library)
+            if finding.name == "jQuery"
         )
 
         self.assertEqual(widget_react.confidence, 50)
@@ -1674,7 +1924,11 @@ class ProviderTests(unittest.TestCase):
         noisy_fetch = make_fetch_with_resources(
             url="https://example.com/",
             headers={"X-Amz-Request-Id": "req-123", "Server": "CustomGhost/1.0"},
-            cookies={"XSRF-TOKEN": "plain-token", "COMPANY_ID": "42", "my_cfid_note": "1"},
+            cookies={
+                "XSRF-TOKEN": "plain-token",
+                "COMPANY_ID": "42",
+                "my_cfid_note": "1",
+            },
             body=(
                 '<div class="sf_lead sf_menu">We visited Jakarta. '
                 "Read about Spring Boot, joomla. and shopware. "
@@ -1723,11 +1977,27 @@ class ProviderTests(unittest.TestCase):
     def test_calibrated_builtin_rule_confidences(self):
         provider = BuiltinProvider()
 
-        flask = {f.name: f for f in provider.detect(make_fetch(headers={"Server": "Werkzeug/3.0"}))}
-        django = {f.name: f for f in provider.detect(make_fetch(cookies={"sessionid": "abc"}))}
-        laravel = {f.name: f for f in provider.detect(make_fetch(body='<input name="_token" value="1">'))}
-        spring_sec = {f.name: f for f in provider.detect(make_fetch(body='<input name="_csrf" value="1">'))}
-        stimulus = {f.name: f for f in provider.detect(make_fetch(body='<div data-controller="menu"></div>'))}
+        flask = {
+            f.name: f
+            for f in provider.detect(make_fetch(headers={"Server": "Werkzeug/3.0"}))
+        }
+        django = {
+            f.name: f for f in provider.detect(make_fetch(cookies={"sessionid": "abc"}))
+        }
+        laravel = {
+            f.name: f
+            for f in provider.detect(make_fetch(body='<input name="_token" value="1">'))
+        }
+        spring_sec = {
+            f.name: f
+            for f in provider.detect(make_fetch(body='<input name="_csrf" value="1">'))
+        }
+        stimulus = {
+            f.name: f
+            for f in provider.detect(
+                make_fetch(body='<div data-controller="menu"></div>')
+            )
+        }
         rails = {
             f.name: f
             for f in provider.detect(
@@ -1742,7 +2012,9 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(stimulus["Stimulus"].confidence, 65)
         self.assertEqual(rails["Ruby on Rails"].confidence, 85)
 
-    def test_builtin_script_url_detector_matches_script_srcs_and_skips_failed_resources(self):
+    def test_builtin_script_url_detector_matches_script_srcs_and_skips_failed_resources(
+        self,
+    ):
         provider = BuiltinProvider()
 
         browser_fetch = FetchResult(
@@ -1765,11 +2037,24 @@ class ProviderTests(unittest.TestCase):
         browser_findings = {f.name: f for f in provider.detect(browser_fetch)}
         self.assertIn("jQuery", browser_findings)
         self.assertIn("Next.js", browser_findings)
-        jquery_urls = {ev.detail for ev in browser_findings["jQuery"].evidence if ev.source == "script_url"}
-        self.assertIn("https://example.com/wp-includes/js/jquery/jquery.min.js?ver=3.7.1", jquery_urls)
+        jquery_urls = {
+            ev.detail
+            for ev in browser_findings["jQuery"].evidence
+            if ev.source == "script_url"
+        }
+        self.assertIn(
+            "https://example.com/wp-includes/js/jquery/jquery.min.js?ver=3.7.1",
+            jquery_urls,
+        )
         self.assertIn("https://code.jquery.com/jquery-3.7.1.slim.min.js", jquery_urls)
-        self.assertIn("https://example.com/assets/jquery-3.5.1.min-729e416557a36506.js", jquery_urls)
-        self.assertIn("https://example.com/etc.clientlibs/site/clientlib-trc-jquery.min.ef2131d94521.js", jquery_urls)
+        self.assertIn(
+            "https://example.com/assets/jquery-3.5.1.min-729e416557a36506.js",
+            jquery_urls,
+        )
+        self.assertIn(
+            "https://example.com/etc.clientlibs/site/clientlib-trc-jquery.min.ef2131d94521.js",
+            jquery_urls,
+        )
 
         failed_script_fetch = make_fetch_with_resources(
             url="https://example.com/",
@@ -1826,7 +2111,10 @@ class ProviderTests(unittest.TestCase):
             url="https://example.com",
             final_url="https://example.com/",
             status=200,
-            headers={"Server": "cloudflare", "X-Akamai-Transformed": "9 - 0 pmb=mRUM,2"},
+            headers={
+                "Server": "cloudflare",
+                "X-Akamai-Transformed": "9 - 0 pmb=mRUM,2",
+            },
             cookies={},
             body="",
             mode="requests",
@@ -1835,7 +2123,9 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("Cloudflare", detected)
         self.assertIn("Akamai", detected)
 
-    def test_builtin_avoids_rum_script_false_positives_and_keeps_real_vue2_and_same_site_nextjs(self):
+    def test_builtin_avoids_rum_script_false_positives_and_keeps_real_vue2_and_same_site_nextjs(
+        self,
+    ):
         provider = BuiltinProvider()
         rum_snippet = (
             'if(la.__NEXT_DATA__&&la.__NEXT_DATA__.buildId)return"";'
@@ -1925,77 +2215,175 @@ class ProviderTests(unittest.TestCase):
 
         cases = [
             (make_fetch(headers={"akamai-grn": "0.123.456"}), {"Akamai"}),
-            (make_fetch(headers={"x-akamai-transformed": "9 - 0 pmb=mRUM,2"}), {"Akamai"}),
+            (
+                make_fetch(headers={"x-akamai-transformed": "9 - 0 pmb=mRUM,2"}),
+                {"Akamai"},
+            ),
             (make_fetch(cookies={"AKA_A2": "A"}), {"Akamai"}),
-            (make_fetch(cookies={"bm_sz": "abc", "_abck": "xyz"}), {"Akamai Bot Manager", "Akamai"}),
-            (make_fetch(headers={"x-served-by": "cache-syd10177-SYD, cache-nrt-rjaa8190038-NRT"}), {"Fastly"}),
+            (
+                make_fetch(cookies={"bm_sz": "abc", "_abck": "xyz"}),
+                {"Akamai Bot Manager", "Akamai"},
+            ),
+            (
+                make_fetch(
+                    headers={
+                        "x-served-by": "cache-syd10177-SYD, cache-nrt-rjaa8190038-NRT"
+                    }
+                ),
+                {"Fastly"},
+            ),
             (make_fetch(headers={"x-timer": "S1796830024.846123,VS0,VE3"}), {"Fastly"}),
             (make_fetch(headers={"fastly-restarts": "1"}), {"Fastly"}),
             (make_fetch(headers={"via": "1.1 Caddy"}), {"Caddy"}),
             (make_fetch(headers={"x-envoy-upstream-service-time": "145"}), {"Envoy"}),
-            (make_fetch(headers={"via": "1.1 abc123.cloudfront.net (CloudFront)"}), {"AWS CloudFront"}),
+            (
+                make_fetch(headers={"via": "1.1 abc123.cloudfront.net (CloudFront)"}),
+                {"AWS CloudFront"},
+            ),
             (make_fetch(headers={"x-amz-bucket-region": "us-east-1"}), {"Amazon S3"}),
-            (make_fetch(headers={"x-amz-server-side-encryption": "AES256"}), {"Amazon S3"}),
+            (
+                make_fetch(headers={"x-amz-server-side-encryption": "AES256"}),
+                {"Amazon S3"},
+            ),
             (make_fetch(headers={"server": "awselb/2.0"}), {"Amazon ELB"}),
-            (make_fetch(cookies={"AWSALB": "tok", "AWSELBCORS": "tok"}), {"Amazon ELB"}),
-            (make_fetch(headers={"x-amz-apigw-id": "IH70WHuCywMEmdA="}), {"Amazon API Gateway"}),
-            (make_fetch(headers={"apigw-requestid": "IH8E9j0tywMEM4g="}), {"Amazon API Gateway"}),
+            (
+                make_fetch(cookies={"AWSALB": "tok", "AWSELBCORS": "tok"}),
+                {"Amazon ELB"},
+            ),
+            (
+                make_fetch(headers={"x-amz-apigw-id": "IH70WHuCywMEmdA="}),
+                {"Amazon API Gateway"},
+            ),
+            (
+                make_fetch(headers={"apigw-requestid": "IH8E9j0tywMEM4g="}),
+                {"Amazon API Gateway"},
+            ),
             (make_fetch(headers={"x-amzn-waf-action": "challenge"}), {"AWS WAF"}),
             (make_fetch(headers={"via": "1.1 google"}), {"Google Cloud CDN"}),
-            (make_fetch(headers={"x-azure-ref": "20261211T063037Z-15cbc467"}), {"Azure Front Door"}),
-            (make_fetch(cookies={"ApplicationGatewayAffinity": "abc"}), {"Azure Application Gateway"}),
+            (
+                make_fetch(headers={"x-azure-ref": "20261211T063037Z-15cbc467"}),
+                {"Azure Front Door"},
+            ),
+            (
+                make_fetch(cookies={"ApplicationGatewayAffinity": "abc"}),
+                {"Azure Application Gateway"},
+            ),
             (make_fetch(headers={"server": "Pantheon"}), {"Pantheon"}),
-            (make_fetch(headers={"x-pantheon-styx-hostname": "styx-au-a-1"}), {"Pantheon"}),
-            (make_fetch(headers={"x-kpsdk-ct": "03Vib9Nl"}, cookies={"KP_UIDz": "1"}), {"Kasada"}),
+            (
+                make_fetch(headers={"x-pantheon-styx-hostname": "styx-au-a-1"}),
+                {"Pantheon"},
+            ),
+            (
+                make_fetch(
+                    headers={"x-kpsdk-ct": "03Vib9Nl"}, cookies={"KP_UIDz": "1"}
+                ),
+                {"Kasada"},
+            ),
             (make_fetch(cookies={"NSC_ESNS": "abc"}), {"Citrix NetScaler"}),
             (make_fetch(cookies={"NSC_qspe_vserver_1": "abc"}), {"Citrix NetScaler"}),
-            (make_fetch(headers={"server": "sfdcedge", "x-sfdc-edge-cache": "none"}), {"Salesforce Edge"}),
+            (
+                make_fetch(headers={"server": "sfdcedge", "x-sfdc-edge-cache": "none"}),
+                {"Salesforce Edge"},
+            ),
             (make_fetch(cookies={"f5_194_114_112_65_443": "1"}), {"F5 BIG-IP"}),
             (make_fetch(headers={"x-powered-by": "WP Engine"}), {"WordPress", "PHP"}),
-            (make_fetch(body='<meta name="generator" content="HubSpot">'), {"HubSpot CMS Hub"}),
+            (
+                make_fetch(body='<meta name="generator" content="HubSpot">'),
+                {"HubSpot CMS Hub"},
+            ),
             (make_fetch(headers={"x-hs-hub-id": "244219189"}), {"HubSpot CMS Hub"}),
-            (make_fetch(headers={"x-powered-by": "CrafterCMS"}), {"CrafterCMS", "Java"}),
+            (
+                make_fetch(headers={"x-powered-by": "CrafterCMS"}),
+                {"CrafterCMS", "Java"},
+            ),
         ]
 
         for fetch, expected in cases:
             detected = names(provider.detect(fetch))
             for tech in expected:
-                self.assertIn(tech, detected, msg=f"Expected {tech} in {detected} for {fetch}")
+                self.assertIn(
+                    tech, detected, msg=f"Expected {tech} in {detected} for {fetch}"
+                )
 
         # Case-sensitivity & boundary negatives
-        self.assertNotIn("Fastly", names(provider.detect(make_fetch(headers={"x-served-by": "cache-foo-bar"}))))
-        self.assertNotIn("Fastly", names(provider.detect(make_fetch(headers={"x-timer": "s1796830024.1,vs0,ve3"}))))
-        self.assertNotIn("Caddy", names(provider.detect(make_fetch(headers={"via": "1.1 caddy.example.com"}))))
-        self.assertNotIn("Citrix NetScaler", names(provider.detect(make_fetch(cookies={"NSC_X": "1"}))))
+        self.assertNotIn(
+            "Fastly",
+            names(
+                provider.detect(make_fetch(headers={"x-served-by": "cache-foo-bar"}))
+            ),
+        )
+        self.assertNotIn(
+            "Fastly",
+            names(
+                provider.detect(
+                    make_fetch(headers={"x-timer": "s1796830024.1,vs0,ve3"})
+                )
+            ),
+        )
+        self.assertNotIn(
+            "Caddy",
+            names(
+                provider.detect(make_fetch(headers={"via": "1.1 caddy.example.com"}))
+            ),
+        )
+        self.assertNotIn(
+            "Citrix NetScaler",
+            names(provider.detect(make_fetch(cookies={"NSC_X": "1"}))),
+        )
         self.assertNotIn(
             "HubSpot CMS Hub",
-            names(provider.detect(make_fetch(headers={"x-hs-portal-id": "6820733", "x-hubspot-correlation-id": "abc"}))),
+            names(
+                provider.detect(
+                    make_fetch(
+                        headers={
+                            "x-hs-portal-id": "6820733",
+                            "x-hubspot-correlation-id": "abc",
+                        }
+                    )
+                )
+            ),
         )
 
     def test_builtin_implied_rules_cover_same_and_cross_dimension(self):
         provider = BuiltinProvider()
 
-        next_names = names(provider.detect(make_fetch(headers={"x-powered-by": "Next.js"})))
+        next_names = names(
+            provider.detect(make_fetch(headers={"x-powered-by": "Next.js"}))
+        )
         self.assertIn("Next.js", next_names)
         self.assertIn("React", next_names)
 
-        nuxt_names = names(provider.detect(make_fetch(body='<script src="/_nuxt/app.js"></script>')))
+        nuxt_names = names(
+            provider.detect(make_fetch(body='<script src="/_nuxt/app.js"></script>'))
+        )
         self.assertIn("Nuxt", nuxt_names)
         self.assertIn("Vue.js", nuxt_names)
 
-        aem_names = names(provider.detect(make_fetch(body='<script src="/etc.clientlibs/site.js"></script>')))
+        aem_names = names(
+            provider.detect(
+                make_fetch(body='<script src="/etc.clientlibs/site.js"></script>')
+            )
+        )
         self.assertIn("Adobe Experience Manager", aem_names)
         self.assertIn("Java", aem_names)
 
-        sitecore_names = names(provider.detect(make_fetch(cookies={"sxa_site": "main"})))
+        sitecore_names = names(
+            provider.detect(make_fetch(cookies={"sxa_site": "main"}))
+        )
         self.assertIn("Sitecore", sitecore_names)
         self.assertIn("ASP.NET", sitecore_names)
 
-        ghost_names = names(provider.detect(make_fetch(body='<meta name="generator" content="Ghost 5.0">')))
+        ghost_names = names(
+            provider.detect(
+                make_fetch(body='<meta name="generator" content="Ghost 5.0">')
+            )
+        )
         self.assertIn("Ghost", ghost_names)
         self.assertIn("Node.js", ghost_names)
 
-        spring_sec_names = names(provider.detect(make_fetch(body='<input name="_csrf" value="1">')))
+        spring_sec_names = names(
+            provider.detect(make_fetch(body='<input name="_csrf" value="1">'))
+        )
         self.assertIn("Spring Security", spring_sec_names)
         self.assertNotIn("Java", spring_sec_names)
 

@@ -239,11 +239,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.ca_bundle:
         args.ca_bundle = args.ca_bundle.expanduser()
         if not args.ca_bundle.exists():
-            print(f"error: --ca-bundle does not exist: {args.ca_bundle}", file=sys.stderr)
+            print(
+                f"error: --ca-bundle does not exist: {args.ca_bundle}", file=sys.stderr
+            )
             return 2
 
     targets = [line.strip() for line in sys.stdin if line.strip()]
-    needs_async_browser_scheduler = args.mode in {"browser", "auto"} and args.cache != "only"
+    needs_async_browser_scheduler = (
+        args.mode in {"browser", "auto"} and args.cache != "only"
+    )
     if needs_async_browser_scheduler:
         try:
             return asyncio.run(

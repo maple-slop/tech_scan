@@ -15,7 +15,11 @@ from unittest.mock import patch
 from urllib3.exceptions import InsecureRequestWarning
 
 from tech_scan.diagnostics import Diagnostics
-from tech_scan.fetchers.adblock import LazyAdblockRule, _rule_to_regex_source, is_blocked_script_url
+from tech_scan.fetchers.adblock import (
+    LazyAdblockRule,
+    _rule_to_regex_source,
+    is_blocked_script_url,
+)
 from tech_scan.fetchers.auto import browser_fallback_reason
 from tech_scan.fetchers.browser import (
     AsyncBrowserPool,
@@ -116,7 +120,9 @@ class AsyncFakePage:
     async def goto(self, url, **kwargs):
         self.url = url
         responses = [
-            AsyncFakeBrowserResponse(url, "document", headers={"server": "Chromium"}, body=b"<html></html>"),
+            AsyncFakeBrowserResponse(
+                url, "document", headers={"server": "Chromium"}, body=b"<html></html>"
+            ),
             AsyncFakeBrowserResponse(
                 "https://example.com/app.js",
                 "script",
@@ -231,7 +237,9 @@ class AsyncFakePlaywrightStarter:
 
 
 def install_fake_async_playwright(playwright):
-    async_api = SimpleNamespace(async_playwright=lambda: AsyncFakePlaywrightStarter(playwright))
+    async_api = SimpleNamespace(
+        async_playwright=lambda: AsyncFakePlaywrightStarter(playwright)
+    )
     return patch.dict(
         sys.modules,
         {
@@ -243,7 +251,11 @@ def install_fake_async_playwright(playwright):
 
 class FetchTests(unittest.TestCase):
     def test_vendored_adblock_rules_are_available(self):
-        self.assertTrue(is_blocked_script_url("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"))
+        self.assertTrue(
+            is_blocked_script_url(
+                "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"
+            )
+        )
         self.assertFalse(is_blocked_script_url("https://example.com/static/app.js"))
 
     def test_vendored_adblock_ignores_unsupported_optioned_rule(self):
@@ -259,7 +271,9 @@ class FetchTests(unittest.TestCase):
         self.assertIsNotNone(parsed)
         assert parsed is not None
         source, required_literal, third_party_only, first_party_only = parsed
-        rule = LazyAdblockRule(source, required_literal, third_party_only, first_party_only)
+        rule = LazyAdblockRule(
+            source, required_literal, third_party_only, first_party_only
+        )
         url = "https://ads.example.test/ad.js"
 
         self.assertTrue(rule.matches(url, "https://example.com/"))
@@ -267,7 +281,9 @@ class FetchTests(unittest.TestCase):
 
     def test_same_hostname_ignores_scheme_but_not_host(self):
         self.assertTrue(same_hostname("https://example.com", "http://example.com/path"))
-        self.assertFalse(same_hostname("https://example.com", "https://www.example.com"))
+        self.assertFalse(
+            same_hostname("https://example.com", "https://www.example.com")
+        )
         self.assertFalse(same_hostname("https://example.com", "https://google.com"))
 
     def test_redirect_target_resolves_relative_location(self):
@@ -291,7 +307,9 @@ class FetchTests(unittest.TestCase):
             ["/app.js", "/admin", "/save", "/alternate"],
         )
         parser = HTMLParser(body)
-        self.assertEqual(extract_script_srcs_from_parser(parser), extract_script_srcs(body))
+        self.assertEqual(
+            extract_script_srcs_from_parser(parser), extract_script_srcs(body)
+        )
         self.assertEqual(extract_meta_from_parser(parser), extract_meta(body))
         self.assertEqual(extract_url_attrs_from_parser(parser), extract_url_attrs(body))
         self.assertEqual(extract_script_srcs_from_parser(None), [])
@@ -302,20 +320,26 @@ class FetchTests(unittest.TestCase):
         body = (
             '<meta property="og:title" content="Title">'
             '<meta http-equiv=refresh content="0;url=/login">'
-            '<script src=/bare.js defer></script>'
+            "<script src=/bare.js defer></script>"
             '<a HREF="/mixed-case"></a>'
         )
 
-        self.assertEqual(extract_attrs('src=/bare.js defer data-Foo="Bar"'), {
-            "src": "/bare.js",
-            "defer": "",
-            "data-foo": "Bar",
-        })
+        self.assertEqual(
+            extract_attrs('src=/bare.js defer data-Foo="Bar"'),
+            {
+                "src": "/bare.js",
+                "defer": "",
+                "data-foo": "Bar",
+            },
+        )
         self.assertEqual(extract_script_srcs(body), ["/bare.js"])
-        self.assertEqual(extract_meta(body), {
-            "og:title": ["Title"],
-            "refresh": ["0;url=/login"],
-        })
+        self.assertEqual(
+            extract_meta(body),
+            {
+                "og:title": ["Title"],
+                "refresh": ["0;url=/login"],
+            },
+        )
         self.assertEqual(extract_url_attrs(body), ["/bare.js", "/mixed-case"])
 
     def test_requests_follow_same_host_redirect(self):
@@ -335,14 +359,20 @@ class FetchTests(unittest.TestCase):
             ]
         )
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
             result = fetch_requests("example.com", "https://example.com", 5, None)
 
-        self.assertEqual(session.urls, ["https://example.com", "https://example.com/login"])
+        self.assertEqual(
+            session.urls, ["https://example.com", "https://example.com/login"]
+        )
         self.assertEqual(result.final_url, "https://example.com/login")
         self.assertEqual(result.status, 200)
         self.assertEqual(result.headers, {"server": "Apache"})
-        redirects = [resource for resource in result.resources if resource.kind == "redirect"]
+        redirects = [
+            resource for resource in result.resources if resource.kind == "redirect"
+        ]
         self.assertEqual(len(redirects), 1)
         self.assertEqual(redirects[0].url, "https://example.com")
         self.assertEqual(redirects[0].final_url, "https://example.com/login")
@@ -352,7 +382,9 @@ class FetchTests(unittest.TestCase):
     def test_requests_passes_proxy_and_tls_options(self):
         session = FakeSession([FakeResponse("https://example.com", 200, {}, "ok")])
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
             fetch_requests(
                 "example.com",
                 "https://example.com",
@@ -373,10 +405,14 @@ class FetchTests(unittest.TestCase):
     def test_requests_does_not_request_brotli_without_decoder_dependency(self):
         session = FakeSession([FakeResponse("https://example.com", 200, {}, "ok")])
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
             fetch_requests("example.com", "https://example.com", 5, None)
 
-        self.assertEqual(session.kwargs[0]["headers"]["Accept-Encoding"], "gzip, deflate")
+        self.assertEqual(
+            session.kwargs[0]["headers"]["Accept-Encoding"], "gzip, deflate"
+        )
         self.assertNotIn("br", session.kwargs[0]["headers"]["Accept-Encoding"])
 
     def test_resource_text_decode_falls_back_for_invalid_encoding(self):
@@ -385,15 +421,21 @@ class FetchTests(unittest.TestCase):
             "console.log('ok')",
         )
         self.assertEqual(
-            limited_text_from_bytes_or_text(None, text="console.log('ok')", encoding="js"),
+            limited_text_from_bytes_or_text(
+                None, text="console.log('ok')", encoding="js"
+            ),
             "console.log('ok')",
         )
 
     def test_requests_insecure_disables_tls_verification(self):
         session = FakeSession([FakeResponse("https://example.com", 200, {}, "ok")])
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
-            fetch_requests("example.com", "https://example.com", 5, "http://proxy:8080", False)
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
+            fetch_requests(
+                "example.com", "https://example.com", 5, "http://proxy:8080", False
+            )
 
         self.assertEqual(
             session.kwargs[0]["proxies"],
@@ -411,11 +453,17 @@ class FetchTests(unittest.TestCase):
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
+            with patch(
+                "tech_scan.fetchers.requests.requests.Session", return_value=session
+            ):
                 fetch_requests("example.com", "https://example.com", 5, None, False)
 
         self.assertEqual(
-            [warning for warning in caught if issubclass(warning.category, InsecureRequestWarning)],
+            [
+                warning
+                for warning in caught
+                if issubclass(warning.category, InsecureRequestWarning)
+            ],
             [],
         )
 
@@ -429,14 +477,27 @@ class FetchTests(unittest.TestCase):
                     '<script src="/static/app.js"></script>'
                     '<script src="https://cdn.example.net/lib.js"></script>',
                 ),
-                FakeResponse("https://example.com/static/app.js", 200, {}, "React.version='18.0.0'"),
-                FakeResponse("https://cdn.example.net/lib.js", 200, {}, "window.Vue={}"),
+                FakeResponse(
+                    "https://example.com/static/app.js",
+                    200,
+                    {},
+                    "React.version='18.0.0'",
+                ),
+                FakeResponse(
+                    "https://cdn.example.net/lib.js", 200, {}, "window.Vue={}"
+                ),
             ]
         )
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
-            with patch("tech_scan.fetchers.requests.is_blocked_script_url", return_value=False):
-                result = fetch_requests("example.com", "https://example.com/app", 5, None)
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.is_blocked_script_url", return_value=False
+            ):
+                result = fetch_requests(
+                    "example.com", "https://example.com/app", 5, None
+                )
 
         self.assertEqual(session.urls[0], "https://example.com/app")
         self.assertEqual(
@@ -444,7 +505,10 @@ class FetchTests(unittest.TestCase):
             {"https://example.com/static/app.js", "https://cdn.example.net/lib.js"},
         )
         self.assertEqual(result.primary_resource.kind, "document")
-        self.assertEqual([resource.kind for resource in result.resources], ["document", "script", "script"])
+        self.assertEqual(
+            [resource.kind for resource in result.resources],
+            ["document", "script", "script"],
+        )
         self.assertEqual(result.resources[1].parent_id, result.primary_resource_id)
         self.assertIn("React.version", result.resources[1].body)
         self.assertEqual(
@@ -480,9 +544,16 @@ class FetchTests(unittest.TestCase):
                     with lock:
                         active -= 1
 
-        with patch("tech_scan.fetchers.requests.requests.Session", side_effect=SlowScriptSession):
-            with patch("tech_scan.fetchers.requests.is_blocked_script_url", return_value=False):
-                result = fetch_requests("example.com", "https://example.com/app", 5, None)
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session",
+            side_effect=SlowScriptSession,
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.is_blocked_script_url", return_value=False
+            ):
+                result = fetch_requests(
+                    "example.com", "https://example.com/app", 5, None
+                )
 
         self.assertGreater(max_active, 1)
         self.assertEqual(
@@ -493,17 +564,28 @@ class FetchTests(unittest.TestCase):
     def test_requests_passes_proxy_and_tls_options_to_script_fetches(self):
         session = FakeSession(
             [
-                FakeResponse("https://example.com", 200, {}, '<script src="/app.js"></script>'),
+                FakeResponse(
+                    "https://example.com", 200, {}, '<script src="/app.js"></script>'
+                ),
                 FakeResponse("https://example.com/app.js", 200, {}, "ok"),
             ]
         )
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
-            with patch("tech_scan.fetchers.requests.is_blocked_script_url", return_value=False):
-                fetch_requests("example.com", "https://example.com", 5, "http://proxy:8080", False)
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.is_blocked_script_url", return_value=False
+            ):
+                fetch_requests(
+                    "example.com", "https://example.com", 5, "http://proxy:8080", False
+                )
 
         self.assertEqual(len(session.kwargs), 2)
-        self.assertEqual(session.kwargs[1]["proxies"], {"http": "http://proxy:8080", "https": "http://proxy:8080"})
+        self.assertEqual(
+            session.kwargs[1]["proxies"],
+            {"http": "http://proxy:8080", "https": "http://proxy:8080"},
+        )
         self.assertIs(session.kwargs[1]["verify"], False)
 
     def test_requests_records_script_fetch_errors_without_failing_document(self):
@@ -514,16 +596,26 @@ class FetchTests(unittest.TestCase):
                 return super().get(url, **kwargs)
 
         session = ErrorSession(
-            [FakeResponse("https://example.com", 200, {}, '<script src="/app.js"></script>')]
+            [
+                FakeResponse(
+                    "https://example.com", 200, {}, '<script src="/app.js"></script>'
+                )
+            ]
         )
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
-            with patch("tech_scan.fetchers.requests.is_blocked_script_url", return_value=False):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.is_blocked_script_url", return_value=False
+            ):
                 with patch(
                     "tech_scan.fetchers.requests.requests.RequestException",
                     Exception,
                 ):
-                    result = fetch_requests("example.com", "https://example.com", 5, None)
+                    result = fetch_requests(
+                        "example.com", "https://example.com", 5, None
+                    )
 
         self.assertEqual(result.status, 200)
         self.assertEqual(result.resources[1].kind, "script")
@@ -534,8 +626,13 @@ class FetchTests(unittest.TestCase):
             def get(self, url, **kwargs):
                 raise RuntimeError(f"cannot fetch {url}")
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=ErrorSession([])):
-            with patch("tech_scan.fetchers.requests.requests.RequestException", Exception):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session",
+            return_value=ErrorSession([]),
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.requests.RequestException", Exception
+            ):
                 result = fetch_requests("example.com", "https://example.com", 5, None)
 
         self.assertIsNone(result.status)
@@ -548,8 +645,13 @@ class FetchTests(unittest.TestCase):
             def get(self, url, **kwargs):
                 raise RuntimeError(f"cannot fetch {url}")
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=ErrorSession([])):
-            with patch("tech_scan.fetchers.requests.requests.RequestException", Exception):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session",
+            return_value=ErrorSession([]),
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.requests.RequestException", Exception
+            ):
                 result = fetch_requests(
                     "example.com",
                     "https://example.com",
@@ -577,17 +679,28 @@ class FetchTests(unittest.TestCase):
         def blocked(url, document_url=None):
             return "/ads/" in url
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
-            with patch("tech_scan.fetchers.requests.is_blocked_script_url", side_effect=blocked):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.is_blocked_script_url", side_effect=blocked
+            ):
                 result = fetch_requests("example.com", "https://example.com", 5, None)
 
-        self.assertEqual(session.urls, ["https://example.com", "https://example.com/app.js"])
-        self.assertEqual([resource.url for resource in result.script_resources], ["https://example.com/app.js"])
+        self.assertEqual(
+            session.urls, ["https://example.com", "https://example.com/app.js"]
+        )
+        self.assertEqual(
+            [resource.url for resource in result.script_resources],
+            ["https://example.com/app.js"],
+        )
 
     def test_requests_stop_script_before_cross_host_redirect(self):
         session = FakeSession(
             [
-                FakeResponse("https://example.com", 200, {}, '<script src="/app.js"></script>'),
+                FakeResponse(
+                    "https://example.com", 200, {}, '<script src="/app.js"></script>'
+                ),
                 FakeResponse(
                     "https://example.com/app.js",
                     302,
@@ -597,11 +710,17 @@ class FetchTests(unittest.TestCase):
             ]
         )
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
-            with patch("tech_scan.fetchers.requests.is_blocked_script_url", return_value=False):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.is_blocked_script_url", return_value=False
+            ):
                 result = fetch_requests("example.com", "https://example.com", 5, None)
 
-        self.assertEqual(session.urls, ["https://example.com", "https://example.com/app.js"])
+        self.assertEqual(
+            session.urls, ["https://example.com", "https://example.com/app.js"]
+        )
         self.assertEqual(result.script_resources[0].status, 302)
 
     def test_requests_uses_http_proxy_for_http_target(self):
@@ -727,7 +846,9 @@ class FetchTests(unittest.TestCase):
             ]
         )
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
             result = fetch_requests("example.com", "https://example.com", 5, None)
 
         self.assertEqual(session.urls, ["https://example.com"])
@@ -744,12 +865,22 @@ class FetchTests(unittest.TestCase):
         diagnostics = Diagnostics(verbosity=1, stream=stderr)
         session = FakeSession(
             [
-                FakeResponse("https://example.com", 302, {"location": "https://example.com/login"}),
-                FakeResponse("https://example.com/login", 302, {"location": "https://idp.example.net/sso"}),
+                FakeResponse(
+                    "https://example.com",
+                    302,
+                    {"location": "https://example.com/login"},
+                ),
+                FakeResponse(
+                    "https://example.com/login",
+                    302,
+                    {"location": "https://idp.example.net/sso"},
+                ),
             ]
         )
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=session):
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
             fetch_requests(
                 "example.com",
                 "https://example.com",
@@ -759,7 +890,9 @@ class FetchTests(unittest.TestCase):
             )
 
         logs = stderr.getvalue()
-        self.assertIn("requests redirect: https://example.com -> https://example.com/login", logs)
+        self.assertIn(
+            "requests redirect: https://example.com -> https://example.com/login", logs
+        )
         self.assertIn("requests redirect stopped:", logs)
 
     def test_chromium_path_prefers_environment(self):
@@ -781,7 +914,9 @@ class FetchTests(unittest.TestCase):
         async def run():
             playwright = AsyncFakePlaywright()
             with install_fake_async_playwright(playwright):
-                async with AsyncBrowserPool(proxy=None, concurrency=2, enable_extension=False) as pool:
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=2, enable_extension=False
+                ) as pool:
                     first, second = await asyncio.gather(
                         pool.fetch("one.example", "https://one.example", 5),
                         pool.fetch("two.example", "https://two.example", 5),
@@ -793,7 +928,9 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(len(playwright.chromium.launch_args), 1)
         self.assertEqual(len(playwright.chromium.persistent_launch_args), 0)
         self.assertEqual(len(playwright.chromium.browser.contexts), 2)
-        self.assertTrue(all(context.closed for context, _ in playwright.chromium.browser.contexts))
+        self.assertTrue(
+            all(context.closed for context, _ in playwright.chromium.browser.contexts)
+        )
         self.assertTrue(playwright.chromium.browser.closed)
         self.assertTrue(playwright.stopped)
         self.assertEqual(first.browser_globals, ["React"])
@@ -803,7 +940,9 @@ class FetchTests(unittest.TestCase):
         async def run():
             playwright = AsyncFakePlaywright()
             with install_fake_async_playwright(playwright):
-                async with AsyncBrowserPool(proxy=None, concurrency=2, enable_extension=True) as pool:
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=2, enable_extension=True
+                ) as pool:
                     first, second = await asyncio.gather(
                         pool.fetch("one.example", "https://one.example", 5),
                         pool.fetch("two.example", "https://two.example", 5),
@@ -814,9 +953,17 @@ class FetchTests(unittest.TestCase):
 
         self.assertEqual(len(playwright.chromium.launch_args), 0)
         self.assertEqual(len(playwright.chromium.persistent_launch_args), 2)
-        self.assertTrue(all(context.closed for context in playwright.chromium.persistent_contexts))
+        self.assertTrue(
+            all(context.closed for context in playwright.chromium.persistent_contexts)
+        )
         self.assertTrue(playwright.stopped)
-        self.assertEqual(sum(context.cleared_cookies for context in playwright.chromium.persistent_contexts), 2)
+        self.assertEqual(
+            sum(
+                context.cleared_cookies
+                for context in playwright.chromium.persistent_contexts
+            ),
+            2,
+        )
         self.assertEqual(first.status, 200)
         self.assertEqual(second.status, 200)
 
@@ -839,7 +986,9 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(launch_env["SSL_CERT_FILE"], "/tmp/mitmproxy-ca.pem")
         self.assertEqual(launch_env["REQUESTS_CA_BUNDLE"], "/tmp/mitmproxy-ca.pem")
         self.assertEqual(launch_env["CURL_CA_BUNDLE"], "/tmp/mitmproxy-ca.pem")
-        self.assertTrue(playwright.chromium.persistent_launch_args[0][1]["ignore_https_errors"])
+        self.assertTrue(
+            playwright.chromium.persistent_launch_args[0][1]["ignore_https_errors"]
+        )
 
     def test_async_browser_pool_records_subresources_and_body_errors(self):
         async def run():
@@ -855,7 +1004,9 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(result.primary_resource.kind, "document")
         self.assertIn("https://example.com/app.js", by_url)
         self.assertEqual(by_url["https://example.com/app.js"].kind, "script")
-        self.assertEqual(by_url["https://example.com/app.js"].parent_id, result.primary_resource_id)
+        self.assertEqual(
+            by_url["https://example.com/app.js"].parent_id, result.primary_resource_id
+        )
         self.assertIn("React.version", by_url["https://example.com/app.js"].body)
         self.assertEqual(by_url["https://example.com/app.css"].body, "body{}")
         self.assertEqual(by_url["https://example.com/logo.png"].body, "")
@@ -901,13 +1052,17 @@ class FetchTests(unittest.TestCase):
             playwright = AsyncFakePlaywright()
             playwright.chromium.browser = RedirectBrowser()
             with install_fake_async_playwright(playwright):
-                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=False) as pool:
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=False
+                ) as pool:
                     return await pool.fetch("example.com", "http://example.com", 5)
 
         result = asyncio.run(run())
 
         self.assertEqual(result.primary_resource.kind, "document")
-        redirects = [resource for resource in result.resources if resource.kind == "redirect"]
+        redirects = [
+            resource for resource in result.resources if resource.kind == "redirect"
+        ]
         self.assertEqual(len(redirects), 1)
         self.assertEqual(redirects[0].url, "http://example.com")
         self.assertEqual(redirects[0].final_url, "https://example.com/app")
@@ -920,9 +1075,12 @@ class FetchTests(unittest.TestCase):
 
         playwright = AsyncFakePlaywright()
         playwright.chromium = BrokenChromium()
+
         async def run():
             with install_fake_async_playwright(playwright):
-                async with AsyncBrowserPool(proxy=None, concurrency=1, include_traceback=True) as pool:
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, include_traceback=True
+                ) as pool:
                     return await pool.fetch("example.com", "https://example.com", 5)
 
         result = asyncio.run(run())
@@ -939,6 +1097,7 @@ class FetchTests(unittest.TestCase):
 
         playwright = AsyncFakePlaywright()
         playwright.chromium = BrokenChromium()
+
         async def run():
             with install_fake_async_playwright(playwright):
                 async with AsyncBrowserPool(proxy=None, concurrency=1) as pool:
@@ -948,15 +1107,21 @@ class FetchTests(unittest.TestCase):
 
         self.assertEqual(result.error, "cannot launch browser")
 
-    def test_async_browser_pool_uses_native_user_agent_without_navigation_extra_headers(self):
+    def test_async_browser_pool_uses_native_user_agent_without_navigation_extra_headers(
+        self,
+    ):
         async def run():
             ext_pw = AsyncFakePlaywright()
             raw_pw = AsyncFakePlaywright()
             with install_fake_async_playwright(ext_pw):
-                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=True) as pool:
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
                     await pool.fetch("example.com", "https://example.com", 5)
             with install_fake_async_playwright(raw_pw):
-                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=False) as pool:
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=False
+                ) as pool:
                     await pool.fetch("example.com", "https://example.com", 5)
             return ext_pw, raw_pw
 
@@ -1019,7 +1184,9 @@ class FetchTests(unittest.TestCase):
                                     "frameId": "main-frame",
                                     "request": {"url": url},
                                     "responseStatusCode": 302,
-                                    "responseHeaders": [{"name": "Location", "value": "/sso"}],
+                                    "responseHeaders": [
+                                        {"name": "Location", "value": "/sso"}
+                                    ],
                                 }
                             )
                         await asyncio.sleep(0)
@@ -1032,7 +1199,10 @@ class FetchTests(unittest.TestCase):
                                     "request": {"url": "https://example.com/sso"},
                                     "responseStatusCode": 302,
                                     "responseHeaders": [
-                                        {"name": "Location", "value": "https://idp.example.net/sso"}
+                                        {
+                                            "name": "Location",
+                                            "value": "https://idp.example.net/sso",
+                                        }
                                     ],
                                 }
                             )
@@ -1055,21 +1225,30 @@ class FetchTests(unittest.TestCase):
             playwright = AsyncFakePlaywright()
             playwright.chromium.browser = RedirectCDPBrowser()
             with install_fake_async_playwright(playwright):
-                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=False) as pool:
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=False
+                ) as pool:
                     return await pool.fetch("example.com", "https://example.com", 5)
 
         result = asyncio.run(run())
 
         self.assertIsNone(result.status)
-        self.assertEqual(result.error, "blocked cross-host redirect to https://idp.example.net/sso")
+        self.assertEqual(
+            result.error, "blocked cross-host redirect to https://idp.example.net/sso"
+        )
         self.assertTrue(cdp.detached)
         self.assertIn(("Fetch.continueResponse", {"requestId": "req-1"}), cdp.sent)
         self.assertIn(
-            ("Fetch.failRequest", {"requestId": "req-2", "errorReason": "BlockedByClient"}),
+            (
+                "Fetch.failRequest",
+                {"requestId": "req-2", "errorReason": "BlockedByClient"},
+            ),
             cdp.sent,
         )
 
-    def test_async_browser_preserves_same_host_response_on_chrome_error_after_js_redirect(self):
+    def test_async_browser_preserves_same_host_response_on_chrome_error_after_js_redirect(
+        self,
+    ):
         class ChromeErrorPage(AsyncFakePage):
             async def goto(self, url, **kwargs):
                 self.url = "chrome-error://chromewebdata/"
@@ -1103,7 +1282,9 @@ class FetchTests(unittest.TestCase):
             playwright = AsyncFakePlaywright()
             playwright.chromium.browser = ChromeErrorBrowser()
             with install_fake_async_playwright(playwright):
-                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=False) as pool:
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=False
+                ) as pool:
                     return await pool.fetch("example.com", "https://example.com", 5)
 
         result = asyncio.run(run())
@@ -1143,17 +1324,23 @@ class FetchTests(unittest.TestCase):
             playwright = AsyncFakePlaywright()
             playwright.chromium.browser = CrossHostFinalBrowser()
             with install_fake_async_playwright(playwright):
-                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=False) as pool:
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=False
+                ) as pool:
                     return await pool.fetch("example.com", "https://example.com", 5)
 
         result = asyncio.run(run())
 
         self.assertIsNone(result.status)
-        self.assertEqual(result.error, "blocked cross-host redirect to https://other.example/login")
+        self.assertEqual(
+            result.error, "blocked cross-host redirect to https://other.example/login"
+        )
 
     def test_ubol_package_data_is_available(self):
         self.assertTrue(ubol_extension_path().endswith("tech_scan/fetchers/data/ubol"))
-        self.assertEqual(browser_extension_identity(True), "extension:ubol:2026.628.2035")
+        self.assertEqual(
+            browser_extension_identity(True), "extension:ubol:2026.628.2035"
+        )
         self.assertEqual(browser_extension_identity(False), "extension:none")
 
     def test_auto_does_not_retry_small_static_html(self):
@@ -1210,7 +1397,9 @@ class FetchTests(unittest.TestCase):
             mode="requests",
         )
 
-        self.assertEqual(browser_fallback_reason(fetch, findings_count=1), "cdn-waf-challenge")
+        self.assertEqual(
+            browser_fallback_reason(fetch, findings_count=1), "cdn-waf-challenge"
+        )
 
     def test_auto_does_not_retry_normal_cdn_waf_response(self):
         fetch = FetchResult(
@@ -1238,7 +1427,10 @@ class FetchTests(unittest.TestCase):
             mode="requests",
         )
 
-        self.assertEqual(browser_fallback_reason(fetch, findings_count=1), "cdn-waf-blocking-status-451")
+        self.assertEqual(
+            browser_fallback_reason(fetch, findings_count=1),
+            "cdn-waf-blocking-status-451",
+        )
 
     def test_auto_retries_explicit_javascript_required_text(self):
         fetch = FetchResult(

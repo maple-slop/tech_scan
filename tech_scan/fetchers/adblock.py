@@ -94,7 +94,9 @@ def _script_options(rule: str) -> tuple[str, bool, bool] | None:
     if not separator:
         return pattern, False, False
 
-    options = [option.strip().lower() for option in options_text.split(",") if option.strip()]
+    options = [
+        option.strip().lower() for option in options_text.split(",") if option.strip()
+    ]
     positive_types: set[str] = set()
     negative_types: set[str] = set()
     third_party_only = False
@@ -165,7 +167,12 @@ def _rule_to_regex_source(rule: str) -> tuple[str, str | None, bool, bool] | Non
     escaped = re.escape(pattern)
     escaped = escaped.replace(r"\*", ".*")
     escaped = escaped.replace(r"\^", r"(?:[^\w.%_-]|$)")
-    return prefix + escaped + suffix, _required_literal(pattern), third_party_only, first_party_only
+    return (
+        prefix + escaped + suffix,
+        _required_literal(pattern),
+        third_party_only,
+        first_party_only,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -176,7 +183,9 @@ def _compiled_rules() -> tuple[LazyAdblockRule, ...]:
         for line in text.splitlines():
             parsed_rule = _rule_to_regex_source(line)
             if parsed_rule is not None:
-                source, required_literal, third_party_only, first_party_only = parsed_rule
+                source, required_literal, third_party_only, first_party_only = (
+                    parsed_rule
+                )
                 compiled.append(
                     LazyAdblockRule(
                         source,

@@ -104,10 +104,18 @@ class AsyncBrowserPool:
         self._resources = ExitStack()
 
     async def _ensure_started(self) -> str | None:
-        if self._browser is not None or self._contexts or self._startup_error is not None:
+        if (
+            self._browser is not None
+            or self._contexts
+            or self._startup_error is not None
+        ):
             return self._startup_error
         async with self._start_lock:
-            if self._browser is not None or self._contexts or self._startup_error is not None:
+            if (
+                self._browser is not None
+                or self._contexts
+                or self._startup_error is not None
+            ):
                 return self._startup_error
             try:
                 from playwright.async_api import async_playwright
@@ -151,16 +159,21 @@ class AsyncBrowserPool:
                     for _ in range(self.concurrency):
                         profile_dir = tempfile.mkdtemp(prefix="tech-scan-chromium-")
                         self._profile_dirs.append(profile_dir)
-                        context = await self._playwright.chromium.launch_persistent_context(
-                            profile_dir,
-                            args=args,
-                            **_browser_context_options(),
-                            **launch_args,
+                        context = (
+                            await self._playwright.chromium.launch_persistent_context(
+                                profile_dir,
+                                args=args,
+                                **_browser_context_options(),
+                                **launch_args,
+                            )
                         )
                         self._contexts.append(context)
                         await self._context_queue.put(context)
                     if self.diagnostics:
-                        self.diagnostics.log(3, f"async browser persistent contexts ready: {len(self._contexts)}")
+                        self.diagnostics.log(
+                            3,
+                            f"async browser persistent contexts ready: {len(self._contexts)}",
+                        )
                     return None
                 self._browser = await self._playwright.chromium.launch(**launch_args)
                 if self.diagnostics:
@@ -171,7 +184,9 @@ class AsyncBrowserPool:
                 if self.diagnostics:
                     self.diagnostics.exception(2, "browser launch failed", exc)
                 self._startup_error = (
-                    exception_with_traceback(exc) if self.include_traceback else short_exception(exc)
+                    exception_with_traceback(exc)
+                    if self.include_traceback
+                    else short_exception(exc)
                 )
                 return self._startup_error
 
@@ -205,7 +220,9 @@ class AsyncBrowserPool:
         close_context = False
         try:
             if self.diagnostics:
-                self.diagnostics.log(3, f"async browser fetch start: {url} timeout={timeout}")
+                self.diagnostics.log(
+                    3, f"async browser fetch start: {url} timeout={timeout}"
+                )
             context, close_context = await self._context_for_fetch()
             if context is None:
                 raise RuntimeError("browser context is not available")
@@ -223,7 +240,9 @@ class AsyncBrowserPool:
             if self.diagnostics:
                 self.diagnostics.exception(2, f"browser fetch failed: {url}", exc)
             error_text = (
-                exception_with_traceback(exc) if self.include_traceback else short_exception(exc)
+                exception_with_traceback(exc)
+                if self.include_traceback
+                else short_exception(exc)
             )
             return FetchResult(
                 input=target_input,

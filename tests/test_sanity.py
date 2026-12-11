@@ -22,11 +22,31 @@ class FakeSocket:
 class SanityTests(unittest.TestCase):
     def test_derives_ports_from_input_shape(self):
         cases = [
-            ("http://example.com/path", "http://example.com/path", "example.com", (80,)),
-            ("https://example.com/path", "https://example.com/path", "example.com", (443,)),
-            ("https://example.com:8443/path", "https://example.com:8443/path", "example.com", (8443,)),
+            (
+                "http://example.com/path",
+                "http://example.com/path",
+                "example.com",
+                (80,),
+            ),
+            (
+                "https://example.com/path",
+                "https://example.com/path",
+                "example.com",
+                (443,),
+            ),
+            (
+                "https://example.com:8443/path",
+                "https://example.com:8443/path",
+                "example.com",
+                (8443,),
+            ),
             ("https://[2001:db8::1]/", "https://[2001:db8::1]", "2001:db8::1", (443,)),
-            ("http://[2001:db8::1]:8080/", "http://[2001:db8::1]:8080", "2001:db8::1", (8080,)),
+            (
+                "http://[2001:db8::1]:8080/",
+                "http://[2001:db8::1]:8080",
+                "2001:db8::1",
+                (8080,),
+            ),
         ]
 
         for raw, normalized, host, ports in cases:
@@ -48,8 +68,12 @@ class SanityTests(unittest.TestCase):
                 addrinfo("192.0.2.2", 443),
             ],
         ):
-            with patch("tech_scan.sanity.socket.create_connection", side_effect=connect):
-                result = check_target_ports("https://example.com", "https://example.com", 1)
+            with patch(
+                "tech_scan.sanity.socket.create_connection", side_effect=connect
+            ):
+                result = check_target_ports(
+                    "https://example.com", "https://example.com", 1
+                )
 
         self.assertTrue(result.ok)
         self.assertEqual(result.open_ip, "192.0.2.2")
@@ -71,7 +95,10 @@ class SanityTests(unittest.TestCase):
             "tech_scan.sanity.socket.getaddrinfo",
             return_value=[addrinfo("192.0.2.1", 80)],
         ):
-            with patch("tech_scan.sanity.socket.create_connection", side_effect=OSError("closed")):
+            with patch(
+                "tech_scan.sanity.socket.create_connection",
+                side_effect=OSError("closed"),
+            ):
                 result = check_target_ports("example.com", "http://example.com", 1)
 
         self.assertEqual(result.status, "no-open-port")
@@ -86,8 +113,13 @@ class SanityTests(unittest.TestCase):
                 addrinfo("2001:db8::1", 443, socket.AF_INET6),
             ],
         ):
-            with patch("tech_scan.sanity.socket.create_connection", side_effect=OSError("closed")):
-                result = check_target_ports("https://example.com", "https://example.com", 1)
+            with patch(
+                "tech_scan.sanity.socket.create_connection",
+                side_effect=OSError("closed"),
+            ):
+                result = check_target_ports(
+                    "https://example.com", "https://example.com", 1
+                )
 
         self.assertEqual(result.attempts, ("192.0.2.1:443", "2001:db8::1:443"))
 
@@ -98,7 +130,10 @@ class SanityTests(unittest.TestCase):
             "tech_scan.sanity.socket.getaddrinfo",
             return_value=[addrinfo("192.0.2.1", 443)],
         ):
-            with patch("tech_scan.sanity.socket.create_connection", side_effect=OSError("closed")):
+            with patch(
+                "tech_scan.sanity.socket.create_connection",
+                side_effect=OSError("closed"),
+            ):
                 check_target_ports(
                     "https://example.com",
                     "https://example.com",

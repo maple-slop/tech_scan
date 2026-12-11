@@ -1,6 +1,12 @@
 import unittest
 
-from tech_scan.models import CacheInfo, Evidence, Observation, ScanResult, TechnologyResult
+from tech_scan.models import (
+    CacheInfo,
+    Evidence,
+    Observation,
+    ScanResult,
+    TechnologyResult,
+)
 
 
 class ModelResultTests(unittest.TestCase):
@@ -73,7 +79,9 @@ class ModelResultTests(unittest.TestCase):
         self.assertIn("scheme is required", result.error)
 
     def test_observation_and_technology_json_wire_shape(self):
-        observation = Observation(kind="auto", name="browser_fallback_failed", value="failed")
+        observation = Observation(
+            kind="auto", name="browser_fallback_failed", value="failed"
+        )
         technology = TechnologyResult(
             name="nginx",
             dimension="cdn_waf_server",
@@ -81,7 +89,11 @@ class ModelResultTests(unittest.TestCase):
             confidence=90,
             evidence=[
                 Evidence(source="header", detail="Server: nginx"),
-                Evidence(source="script_body", detail="script body", url="https://example.com/app.js"),
+                Evidence(
+                    source="script_body",
+                    detail="script body",
+                    url="https://example.com/app.js",
+                ),
             ],
         )
 

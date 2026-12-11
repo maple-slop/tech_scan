@@ -37,7 +37,9 @@ def _value(obj: object, name: str, default: object = None) -> object:
 
 def _resource_type(response: object) -> str:
     request = _value(response, "request")
-    resource_type = _value(request, "resource_type", None) if request is not None else None
+    resource_type = (
+        _value(request, "resource_type", None) if request is not None else None
+    )
     return str(resource_type or "other")
 
 
@@ -60,7 +62,9 @@ def _browser_resource_kind(response: object, final_url: str | None = None) -> st
 
 def _is_text_resource(kind: str, headers: dict[str, str]) -> bool:
     content_type = headers.get("content-type", "").lower()
-    return kind in TEXT_RESOURCE_TYPES or any(marker in content_type for marker in TEXT_CONTENT_MARKERS)
+    return kind in TEXT_RESOURCE_TYPES or any(
+        marker in content_type for marker in TEXT_CONTENT_MARKERS
+    )
 
 
 def _resource_id(kind: str, counters: dict[str, int]) -> str:
@@ -96,7 +100,11 @@ async def _async_response_body(
         ), None
     except Exception as exc:
         if diagnostics:
-            diagnostics.exception(2, f"browser resource body failed: {str(_value(response, 'url', ''))}", exc)
+            diagnostics.exception(
+                2,
+                f"browser resource body failed: {str(_value(response, 'url', ''))}",
+                exc,
+            )
         return "", short_exception(exc)
 
 
@@ -158,8 +166,16 @@ async def _install_cdp_redirect_guard(
             "Fetch.enable",
             {
                 "patterns": [
-                    {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"},
-                    {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"},
+                    {
+                        "urlPattern": "*",
+                        "resourceType": "Document",
+                        "requestStage": "Request",
+                    },
+                    {
+                        "urlPattern": "*",
+                        "resourceType": "Document",
+                        "requestStage": "Response",
+                    },
                 ]
             },
         )
@@ -168,13 +184,21 @@ async def _install_cdp_redirect_guard(
     async def handle_paused(params: Mapping[str, object]) -> None:
         req_id = str(params["requestId"])
         request_info = params.get("request")
-        req_url = str(request_info.get("url", "")) if isinstance(request_info, Mapping) else ""
+        req_url = (
+            str(request_info.get("url", ""))
+            if isinstance(request_info, Mapping)
+            else ""
+        )
         frame_id = params.get("frameId")
         status = params.get("responseStatusCode")
         is_main = frame_id == main_frame_id
         try:
             if status is None:
-                if is_main and _is_http_url(req_url) and not same_hostname(start_url, req_url):
+                if (
+                    is_main
+                    and _is_http_url(req_url)
+                    and not same_hostname(start_url, req_url)
+                ):
                     blocked_redirect["url"] = req_url
                     if diagnostics:
                         diagnostics.log(
@@ -188,7 +212,9 @@ async def _install_cdp_redirect_guard(
                         )
                     )
                     return
-                await maybe_await(cdp.send("Fetch.continueRequest", {"requestId": req_id}))
+                await maybe_await(
+                    cdp.send("Fetch.continueRequest", {"requestId": req_id})
+                )
                 return
 
             if is_main and is_redirect_status(status):
@@ -261,7 +287,10 @@ async def capture_browser_page(
             diagnostics,
         )
         if cdp is None:
-            async def limit_main_frame_redirects(route: object, request: object) -> None:
+
+            async def limit_main_frame_redirects(
+                route: object, request: object
+            ) -> None:
                 request_url = request.url
                 is_navigation = await maybe_await(request.is_navigation_request())
                 if (
@@ -283,14 +312,20 @@ async def capture_browser_page(
             await page.route("**/*", limit_main_frame_redirects)
 
         page.on("response", record_response)
-        response = await page.goto(url, wait_until="networkidle", timeout=timeout * 1000)
+        response = await page.goto(
+            url, wait_until="networkidle", timeout=timeout * 1000
+        )
         headers: Mapping[object, object] = response.headers if response else {}
         status = response.status if response else None
         page_url = str(_value(page, "url", "") or "")
-        response_url = str(_value(response, "url", "") or "") if response is not None else ""
+        response_url = (
+            str(_value(response, "url", "") or "") if response is not None else ""
+        )
         is_chrome_error = page_url.startswith("chrome-error://")
 
-        if is_chrome_error or (_is_http_url(page_url) and not same_hostname(url, page_url)):
+        if is_chrome_error or (
+            _is_http_url(page_url) and not same_hostname(url, page_url)
+        ):
             if (
                 response is not None
                 and _is_http_url(response_url)
@@ -402,9 +437,7 @@ async def capture_browser_page(
         if blocked_redirect.get("url"):
             message = f"blocked cross-host redirect to {blocked_redirect['url']}"
             error_text = (
-                exception_with_traceback(exc, message)
-                if include_traceback
-                else message
+                exception_with_traceback(exc, message) if include_traceback else message
             )
         return FetchResult(
             input=target_input,

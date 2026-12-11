@@ -122,13 +122,24 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(cached.observation.status, 200)
             self.assertEqual(cached.observation.headers, {"server": "Apache"})
             self.assertEqual(cached.observation.cookies, {"session": "abc"})
-            self.assertIn("https://www.example.com/app.js", cached.observation.script_srcs)
+            self.assertIn(
+                "https://www.example.com/app.js", cached.observation.script_srcs
+            )
             self.assertEqual(cached.observation.primary_resource.kind, "document")
-            self.assertEqual(cached.observation.script_resources[0].parent_id, cached.observation.primary_resource_id)
+            self.assertEqual(
+                cached.observation.script_resources[0].parent_id,
+                cached.observation.primary_resource_id,
+            )
             self.assertIn("React.version", cached.observation.script_resources[0].body)
-            self.assertIsInstance(cached.observation.primary_resource.cache_created_at, int)
-            self.assertIsInstance(cached.observation.primary_resource.cache_updated_at, int)
-            self.assertIsInstance(cached.observation.script_resources[0].cache_created_at, int)
+            self.assertIsInstance(
+                cached.observation.primary_resource.cache_created_at, int
+            )
+            self.assertIsInstance(
+                cached.observation.primary_resource.cache_updated_at, int
+            )
+            self.assertIsInstance(
+                cached.observation.script_resources[0].cache_created_at, int
+            )
 
     def test_redirect_observation_roundtrip(self):
         redirect = ResourceObservation(
@@ -173,7 +184,11 @@ class CacheTests(unittest.TestCase):
         self.assertIsNotNone(cached)
         assert cached is not None
         self.assertEqual(cached.observation.primary_resource.kind, "document")
-        redirects = [resource for resource in cached.observation.resources if resource.kind == "redirect"]
+        redirects = [
+            resource
+            for resource in cached.observation.resources
+            if resource.kind == "redirect"
+        ]
         self.assertEqual(len(redirects), 1)
         self.assertEqual(redirects[0].url, "http://example.com")
         self.assertEqual(redirects[0].final_url, "https://example.com")
@@ -200,8 +215,12 @@ class CacheTests(unittest.TestCase):
 
             self.assertIsNotNone(cached)
             assert cached is not None
-            self.assertEqual(cached.observation.browser_globals, ["React", "__NEXT_DATA__"])
-            self.assertEqual(cached.observation.script_srcs, ["https://www.example.com/app.js"])
+            self.assertEqual(
+                cached.observation.browser_globals, ["React", "__NEXT_DATA__"]
+            )
+            self.assertEqual(
+                cached.observation.script_srcs, ["https://www.example.com/app.js"]
+            )
 
     def test_local_primary_fetcher_error_is_not_cacheable(self):
         disposition = cache_disposition(make_primary_error_fetch())
@@ -211,7 +230,9 @@ class CacheTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             with CacheStore(Path(tmpdir) / "results.db") as cache:
-                cache.set("https://example.com", "browser", None, make_primary_error_fetch())
+                cache.set(
+                    "https://example.com", "browser", None, make_primary_error_fetch()
+                )
 
                 cached = cache.get("https://example.com", "browser", None, 86400)
 
@@ -285,7 +306,9 @@ class CacheTests(unittest.TestCase):
                     with CacheStore(Path(tmpdir) / "results.db") as cache:
                         cache.set("https://example.com", "requests", None, fetch)
 
-                        cached = cache.get("https://example.com", "requests", None, 86400)
+                        cached = cache.get(
+                            "https://example.com", "requests", None, 86400
+                        )
 
                     self.assertIsNotNone(cached)
                     assert cached is not None
@@ -332,7 +355,9 @@ class CacheTests(unittest.TestCase):
         with TemporaryDirectory() as tmpdir:
             with CacheStore(Path(tmpdir) / "results.db") as cache:
                 cache.set("https://example.com", "requests", None, make_fetch())
-                cache.conn.execute("UPDATE fetch_records SET updated_at = ?", (int(time.time()) - 100,))
+                cache.conn.execute(
+                    "UPDATE fetch_records SET updated_at = ?", (int(time.time()) - 100,)
+                )
                 cache.conn.commit()
 
                 self.assertIsNone(cache.get("https://example.com", "requests", None, 1))
@@ -355,13 +380,25 @@ class CacheTests(unittest.TestCase):
                 )
                 cache.conn.commit()
 
-                self.assertIsNotNone(cache.get("https://example.com", "requests", None, 0))
-                self.assertIsNotNone(cache.get("https://example.com", "requests", None, -1))
+                self.assertIsNotNone(
+                    cache.get("https://example.com", "requests", None, 0)
+                )
+                self.assertIsNotNone(
+                    cache.get("https://example.com", "requests", None, -1)
+                )
 
-    def test_iter_records_enumerates_all_proxies_and_identities_with_optional_filters(self):
+    def test_iter_records_enumerates_all_proxies_and_identities_with_optional_filters(
+        self,
+    ):
         with TemporaryDirectory() as tmpdir:
             with CacheStore(Path(tmpdir) / "results.db") as cache:
-                cache.set("https://a.example", "requests", None, make_fetch("requests"), "default")
+                cache.set(
+                    "https://a.example",
+                    "requests",
+                    None,
+                    make_fetch("requests"),
+                    "default",
+                )
                 cache.set(
                     "https://b.example",
                     "browser",
@@ -378,37 +415,60 @@ class CacheTests(unittest.TestCase):
                 all_iter = cache.iter_records()
                 self.assertNotIsInstance(all_iter, list)
                 first = next(all_iter)
-                self.assertEqual((first.target, first.source), ("https://b.example", "browser"))
+                self.assertEqual(
+                    (first.target, first.source), ("https://b.example", "browser")
+                )
                 remaining = list(all_iter)
                 all_entries = [first, *remaining]
                 self.assertEqual(len(all_entries), 2)
                 self.assertEqual(
                     {(entry.target, entry.source) for entry in all_entries},
-                    {("https://a.example", "requests"), ("https://b.example", "browser")},
+                    {
+                        ("https://a.example", "requests"),
+                        ("https://b.example", "browser"),
+                    },
                 )
 
                 browser_only = list(cache.iter_records(source="browser"))
-                self.assertEqual([(entry.target, entry.source) for entry in browser_only], [("https://b.example", "browser")])
+                self.assertEqual(
+                    [(entry.target, entry.source) for entry in browser_only],
+                    [("https://b.example", "browser")],
+                )
 
                 fresh_only = list(cache.iter_records(ttl=60))
-                self.assertEqual([(entry.target, entry.source) for entry in fresh_only], [("https://b.example", "browser")])
+                self.assertEqual(
+                    [(entry.target, entry.source) for entry in fresh_only],
+                    [("https://b.example", "browser")],
+                )
 
     def test_provider_set_does_not_affect_cache_lookup(self):
         with TemporaryDirectory() as tmpdir:
             with CacheStore(Path(tmpdir) / "results.db") as cache:
                 cache.set("https://example.com", "requests", None, make_fetch())
 
-                self.assertIsNotNone(cache.get("https://example.com", "requests", None, 86400))
+                self.assertIsNotNone(
+                    cache.get("https://example.com", "requests", None, 86400)
+                )
 
     def test_mode_and_proxy_isolate_cache_rows(self):
         with TemporaryDirectory() as tmpdir:
             with CacheStore(Path(tmpdir) / "results.db") as cache:
-                cache.set("https://example.com", "requests", "http://proxy:8080", make_fetch())
+                cache.set(
+                    "https://example.com", "requests", "http://proxy:8080", make_fetch()
+                )
 
-                self.assertIsNone(cache.get("https://example.com", "requests", None, 86400))
-                self.assertIsNone(cache.get("https://example.com", "browser", "http://proxy:8080", 86400))
+                self.assertIsNone(
+                    cache.get("https://example.com", "requests", None, 86400)
+                )
+                self.assertIsNone(
+                    cache.get(
+                        "https://example.com", "browser", "http://proxy:8080", 86400
+                    )
+                )
                 self.assertIsNotNone(
-                    cache.get("https://example.com", "requests", "http://proxy:8080", 86400)
+                    cache.get(
+                        "https://example.com", "requests", "http://proxy:8080", 86400
+                    )
                 )
 
     def test_tls_identity_isolates_cache_rows(self):

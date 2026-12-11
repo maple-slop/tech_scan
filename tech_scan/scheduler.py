@@ -44,7 +44,9 @@ def _result_json(result: SchedulerResult) -> dict[str, Any]:
     return dict(result)
 
 
-def _print_ready(args: argparse.Namespace, result: SchedulerResult, print_result: ResultPrinter) -> None:
+def _print_ready(
+    args: argparse.Namespace, result: SchedulerResult, print_result: ResultPrinter
+) -> None:
     result_json = _result_json(result)
     diagnostics = getattr(args, "_diagnostics", None)
     if diagnostics:
@@ -211,6 +213,7 @@ async def run_browser_or_auto(
         diagnostics=args._diagnostics,
         include_traceback=args.verbosity >= 2,
     ) as browser_pool:
+
         async def run_target(target: str) -> None:
             nonlocal shutdown_requested
             try:
@@ -273,7 +276,9 @@ def run_cache_dump(
                         run_blocking=run_blocking_direct,
                         providers=providers,
                     )
-                result = runner.scan_cached_record(entry.target, entry.source, entry.record)
+                result = runner.scan_cached_record(
+                    entry.target, entry.source, entry.record
+                )
                 _print_ready(args, result, print_result)
     except BrokenPipeError:
         devnull = os.open(os.devnull, os.O_WRONLY)

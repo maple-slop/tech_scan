@@ -23,7 +23,10 @@ class NormalizeTests(unittest.TestCase):
 
     def test_expand_preserves_explicit_port_and_path(self):
         self.assertEqual(
-            [candidate.url for candidate in expand_targets("https://example.com:8443/a/")],
+            [
+                candidate.url
+                for candidate in expand_targets("https://example.com:8443/a/")
+            ],
             ["https://example.com:8443/a"],
         )
 
@@ -36,11 +39,21 @@ class NormalizeTests(unittest.TestCase):
             expand_targets("example.com:8080")
 
     def test_same_site_handles_subdomains_public_suffixes_and_ips(self):
-        self.assertTrue(same_site("https://app.example.com/", "https://cdn.example.com/a.js"))
-        self.assertTrue(same_site("https://www.example.co.uk/", "https://static.example.co.uk/a.js"))
-        self.assertFalse(same_site("https://example.co.uk/", "https://other.co.uk/a.js"))
-        self.assertFalse(same_site("https://app.example.com/", "https://widget.intercom.io/w.js"))
-        self.assertTrue(same_site("http://127.0.0.1:8000/", "http://127.0.0.1:8080/a.js"))
+        self.assertTrue(
+            same_site("https://app.example.com/", "https://cdn.example.com/a.js")
+        )
+        self.assertTrue(
+            same_site("https://www.example.co.uk/", "https://static.example.co.uk/a.js")
+        )
+        self.assertFalse(
+            same_site("https://example.co.uk/", "https://other.co.uk/a.js")
+        )
+        self.assertFalse(
+            same_site("https://app.example.com/", "https://widget.intercom.io/w.js")
+        )
+        self.assertTrue(
+            same_site("http://127.0.0.1:8000/", "http://127.0.0.1:8080/a.js")
+        )
         self.assertFalse(same_site("http://127.0.0.1/", "http://127.0.0.2/a.js"))
 
 

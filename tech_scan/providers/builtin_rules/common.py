@@ -112,7 +112,11 @@ def cookie_value_detector(
         cookie_pairs = "\n".join(
             f"{name}={value}" for name, value in context.cookie_pairs
         )
-        return [Evidence(source="cookie", detail=evidence)] if regex.search(cookie_pairs) else []
+        return (
+            [Evidence(source="cookie", detail=evidence)]
+            if regex.search(cookie_pairs)
+            else []
+        )
 
     return detect
 
@@ -126,7 +130,11 @@ def body_detector(
     regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
-        return [Evidence(source="body", detail=evidence)] if _matches(regex, context.body_search) else []
+        return (
+            [Evidence(source="body", detail=evidence)]
+            if _matches(regex, context.body_search)
+            else []
+        )
 
     return detect
 
@@ -149,11 +157,17 @@ def script_body_detector(
         evidence: list[Evidence] = []
         for resource, body_search in context.script_body_resources:
             source_url = _source_url(resource)
-            if same_site_only and target_url and (not source_url or not same_site(target_url, source_url)):
+            if (
+                same_site_only
+                and target_url
+                and (not source_url or not same_site(target_url, source_url))
+            ):
                 continue
             if _matches(regex, body_search):
                 evidence.append(
-                    Evidence(source="script_body", detail=evidence_label, url=source_url)
+                    Evidence(
+                        source="script_body", detail=evidence_label, url=source_url
+                    )
                 )
         return evidence
 

@@ -66,8 +66,12 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
             args = args_for(Path(tmpdir) / "results.db")
             fetch = document_fetch()
 
-            with patch("tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()):
-                with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as fetch_mock:
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+                ) as fetch_mock:
                     first, first_outcome = await self.pipeline(args).fetch(
                         "requests",
                         "example.com",
@@ -92,14 +96,20 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
             db = Path(tmpdir) / "results.db"
             fetch = document_fetch()
 
-            with patch("tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()):
-                with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as fetch_mock:
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+                ) as fetch_mock:
                     await self.pipeline(args_for(db)).fetch(
                         "requests",
                         "example.com",
                         "https://example.com",
                     )
-                    refreshed, outcome = await self.pipeline(args_for(db, cache="refresh")).fetch(
+                    refreshed, outcome = await self.pipeline(
+                        args_for(db, cache="refresh")
+                    ).fetch(
                         "requests",
                         "example.com",
                         "https://example.com",
@@ -119,7 +129,9 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
         )
         with TemporaryDirectory() as tmpdir:
             args = args_for(Path(tmpdir) / "results.db")
-            with patch("tech_scan.fetch_pipeline.check_target_ports", return_value=sanity):
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=sanity
+            ):
                 with patch("tech_scan.fetch_pipeline.fetch_requests") as fetch_mock:
                     fetch, outcome = await self.pipeline(args).fetch(
                         "requests",
@@ -145,8 +157,12 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
             args = args_for(Path(tmpdir) / "results.db", mode="browser")
             browser_mock = AsyncMock(return_value=failed_fetch)
 
-            with patch("tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()):
-                with patch("tech_scan.fetch_pipeline.fetch_browser_async", browser_mock):
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_browser_async", browser_mock
+                ):
                     fetch, outcome = await self.pipeline(args).fetch(
                         "browser",
                         "example.com",
@@ -194,8 +210,12 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = args_for(Path(tmpdir) / "results.db")
-            with patch("tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()):
-                with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as fetch_mock:
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+                ) as fetch_mock:
                     first, first_outcome = await self.pipeline(args).fetch(
                         "requests",
                         "example.com",
@@ -216,7 +236,9 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
             args = args_for(Path(tmpdir) / "results.db", mode="auto", cache="only")
             with patch("tech_scan.fetch_pipeline.check_target_ports") as sanity_mock:
                 with patch("tech_scan.fetch_pipeline.fetch_requests") as requests_mock:
-                    with patch("tech_scan.fetch_pipeline.fetch_browser_async") as browser_mock:
+                    with patch(
+                        "tech_scan.fetch_pipeline.fetch_browser_async"
+                    ) as browser_mock:
                         resolved = self.pipeline(args).select_cache_only(
                             "example.com",
                             "https://example.com",
@@ -229,7 +251,10 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
                         )
 
         self.assertIsNone(resolved.fetch_mode)
-        self.assertEqual(resolved.observation.error, "cache-only miss; no cached fetch observation for target")
+        self.assertEqual(
+            resolved.observation.error,
+            "cache-only miss; no cached fetch observation for target",
+        )
         self.assertEqual(resolved.observation.primary_resource.kind, "cache-only")
         self.assertEqual(resolved.cache.lookup, "miss")
         self.assertIsNone(resolved.cache.stored)
@@ -249,8 +274,12 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
             cache_args = args_for(db, mode="requests", cache="only")
             fetch = document_fetch()
 
-            with patch("tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()):
-                with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+                ):
                     await self.pipeline(live_args).fetch(
                         "requests",
                         "example.com",
@@ -273,28 +302,41 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
         sanity_mock.assert_not_called()
         requests_mock.assert_not_called()
 
-    async def test_cache_only_auto_prefers_successful_browser_cache_over_requests_cache(self):
+    async def test_cache_only_auto_prefers_successful_browser_cache_over_requests_cache(
+        self,
+    ):
         with TemporaryDirectory() as tmpdir:
             db = Path(tmpdir) / "results.db"
             requests_fetch = document_fetch(headers={"server": "requests"})
-            browser_fetch = document_fetch(mode="browser", headers={"server": "browser"})
+            browser_fetch = document_fetch(
+                mode="browser", headers={"server": "browser"}
+            )
 
-            with patch("tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()):
-                with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=requests_fetch):
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests",
+                    return_value=requests_fetch,
+                ):
                     await self.pipeline(args_for(db)).fetch(
                         "requests",
                         "example.com",
                         "https://example.com",
                     )
                 browser_mock = AsyncMock(return_value=browser_fetch)
-                with patch("tech_scan.fetch_pipeline.fetch_browser_async", browser_mock):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_browser_async", browser_mock
+                ):
                     await self.pipeline(args_for(db, mode="browser")).fetch(
                         "browser",
                         "example.com",
                         "https://example.com",
                     )
 
-            resolved = self.pipeline(args_for(db, mode="auto", cache="only")).select_cache_only(
+            resolved = self.pipeline(
+                args_for(db, mode="auto", cache="only")
+            ).select_cache_only(
                 "example.com",
                 "https://example.com",
                 ["requests", "browser"],
@@ -304,7 +346,9 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolved.observation.headers["server"], "browser")
         self.assertEqual(resolved.cache.lookup, "hit")
 
-    async def test_cache_only_auto_uses_requests_cache_when_browser_cache_is_not_2xx(self):
+    async def test_cache_only_auto_uses_requests_cache_when_browser_cache_is_not_2xx(
+        self,
+    ):
         with TemporaryDirectory() as tmpdir:
             db = Path(tmpdir) / "results.db"
             requests_fetch = document_fetch(headers={"server": "requests"})
@@ -314,22 +358,31 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
                 headers={"server": "browser"},
             )
 
-            with patch("tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()):
-                with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=requests_fetch):
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests",
+                    return_value=requests_fetch,
+                ):
                     await self.pipeline(args_for(db)).fetch(
                         "requests",
                         "example.com",
                         "https://example.com",
                     )
                 browser_mock = AsyncMock(return_value=browser_fetch)
-                with patch("tech_scan.fetch_pipeline.fetch_browser_async", browser_mock):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_browser_async", browser_mock
+                ):
                     await self.pipeline(args_for(db, mode="browser")).fetch(
                         "browser",
                         "example.com",
                         "https://example.com",
                     )
 
-            resolved = self.pipeline(args_for(db, mode="auto", cache="only")).select_cache_only(
+            resolved = self.pipeline(
+                args_for(db, mode="auto", cache="only")
+            ).select_cache_only(
                 "example.com",
                 "https://example.com",
                 ["requests", "browser"],
@@ -346,8 +399,12 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
             off_args = args_for(db, mode="requests", cache="off")
             fetch = document_fetch()
 
-            with patch("tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()):
-                with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=ok_sanity()
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+                ):
                     await self.pipeline(live_args).fetch(
                         "requests",
                         "example.com",
@@ -355,7 +412,9 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
                     )
 
             with patch("tech_scan.fetch_pipeline.check_target_ports") as sanity_mock:
-                with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as requests_mock:
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+                ) as requests_mock:
                     fresh, outcome = await self.pipeline(off_args).fetch(
                         "requests",
                         "example.com",

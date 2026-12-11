@@ -16,7 +16,9 @@ class ImpliedRule:
 
 RULES: tuple[ImpliedRule, ...] = (
     # CDN / WAF / Server
-    ImpliedRule("Akamai Bot Manager", DIM_CDN_WAF_SERVER, "Akamai", DIM_CDN_WAF_SERVER, 80),
+    ImpliedRule(
+        "Akamai Bot Manager", DIM_CDN_WAF_SERVER, "Akamai", DIM_CDN_WAF_SERVER, 80
+    ),
     # Frontend -> Frontend
     ImpliedRule("Gatsby", DIM_FRONTEND, "React", DIM_FRONTEND, 50),
     ImpliedRule("Next.js", DIM_FRONTEND, "React", DIM_FRONTEND, 50),

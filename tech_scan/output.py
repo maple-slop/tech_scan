@@ -122,7 +122,9 @@ def evidence_color(evidence: object) -> str:
 def format_human(result: OutputResult, color: bool = True) -> str:
     result_json = result_to_json(result)
     technologies = result_json.get("technologies") or []
-    tech_names = [str(tech.get("name", "")) for tech in technologies if tech.get("name")]
+    tech_names = [
+        str(tech.get("name", "")) for tech in technologies if tech.get("name")
+    ]
     summary = ", ".join(tech_names) if tech_names else "no technologies"
     display_url = origin_display_url(result_json)
     status = result_json.get("status")
@@ -187,7 +189,9 @@ def format_human(result: OutputResult, color: bool = True) -> str:
                     f"     evidence: {colorize(format_evidence(item), evidence_color(item), color)}"
                 )
         else:
-            lines.append(f"     evidence: {colorize('none', evidence_color('no evidence'), color)}")
+            lines.append(
+                f"     evidence: {colorize('none', evidence_color('no evidence'), color)}"
+            )
     return "\n".join(lines)
 
 

@@ -12,7 +12,11 @@ FINGERPRINTS_FILE = "fingerprints_data.json"
 
 
 def load_vendored_fingerprints() -> dict[str, Any]:
-    data = resources.files(DATA_PACKAGE).joinpath(FINGERPRINTS_FILE).read_text(encoding="utf-8")
+    data = (
+        resources.files(DATA_PACKAGE)
+        .joinpath(FINGERPRINTS_FILE)
+        .read_text(encoding="utf-8")
+    )
     loaded = json.loads(data)
     return loaded if isinstance(loaded, dict) else {}
 
@@ -21,4 +25,6 @@ class WappalyzerGoProvider(_WappalyzerFingerprintProvider):
     name = "wappalyzergo"
 
     def __init__(self, data: dict[str, Any] | None = None):
-        super().__init__(data=data or load_vendored_fingerprints(), provider_name=self.name)
+        super().__init__(
+            data=data or load_vendored_fingerprints(), provider_name=self.name
+        )

@@ -11,7 +11,12 @@ from .cli_config import fetch_identity, requests_verify
 from .diagnostics import Diagnostics
 from .fetchers.browser import AsyncBrowserPool, fetch_browser_async
 from .fetchers.requests import fetch_requests
-from .models import CacheInfo, FetchObservation, ResolvedObservation, ResourceObservation
+from .models import (
+    CacheInfo,
+    FetchObservation,
+    ResolvedObservation,
+    ResourceObservation,
+)
 from .sanity import check_target_ports
 from .url_policy import same_hostname
 
@@ -36,7 +41,9 @@ def _redirect_alias_targets(source_url: str, fetch: FetchObservation) -> list[st
     return aliases
 
 
-def _sanity_observation(raw_target: str, target: str, source: str, error: str | None) -> FetchObservation:
+def _sanity_observation(
+    raw_target: str, target: str, source: str, error: str | None
+) -> FetchObservation:
     sanity_resource = ResourceObservation(
         id="sanity:0",
         kind="sanity",
@@ -108,13 +115,19 @@ class FetchExecutor:
         self.run_blocking = run_blocking
         self.diagnostics = diagnostics
         if not hasattr(self.args, "cache"):
-            self.args.cache = "refresh" if getattr(self.args, "refresh", False) else "use"
+            self.args.cache = (
+                "refresh" if getattr(self.args, "refresh", False) else "use"
+            )
 
-    async def fetch(self, source: str, raw_target: str, target: str) -> tuple[FetchObservation, CacheInfo]:
+    async def fetch(
+        self, source: str, raw_target: str, target: str
+    ) -> tuple[FetchObservation, CacheInfo]:
         resolved = await self.resolve(source, raw_target, target)
         return resolved.observation, resolved.cache
 
-    async def resolve(self, source: str, raw_target: str, target: str) -> ResolvedObservation:
+    async def resolve(
+        self, source: str, raw_target: str, target: str
+    ) -> ResolvedObservation:
         cache_policy = getattr(self.args, "cache", "use")
         if cache_policy == "only":
             cached = self.get_cached(source, target)
@@ -138,7 +151,9 @@ class FetchExecutor:
                 return cached
             self.diagnostics.log(3, f"cache miss: target={target} source={source}")
         elif cache_policy == "refresh":
-            self.diagnostics.log(3, f"cache bypass refresh: target={target} source={source}")
+            self.diagnostics.log(
+                3, f"cache bypass refresh: target={target} source={source}"
+            )
         elif cache_policy == "off":
             self.diagnostics.log(3, f"cache disabled: target={target} source={source}")
 
@@ -158,7 +173,9 @@ class FetchExecutor:
                 identity,
             )
         if record is None:
-            self.diagnostics.log(3, f"cache probe miss: target={target} source={source}")
+            self.diagnostics.log(
+                3, f"cache probe miss: target={target} source={source}"
+            )
             return None
         self.diagnostics.log(
             3,
@@ -178,7 +195,9 @@ class FetchExecutor:
             network_used=False,
         )
 
-    def select_cache_only(self, raw_target: str, target: str, sources: list[str]) -> ResolvedObservation:
+    def select_cache_only(
+        self, raw_target: str, target: str, sources: list[str]
+    ) -> ResolvedObservation:
         cache_policy = getattr(self.args, "cache", "use")
         if sources == ["requests", "browser"]:
             requests = self.get_cached("requests", target)
@@ -206,7 +225,9 @@ class FetchExecutor:
             network_used=False,
         )
 
-    async def _live_fetch(self, source: str, raw_target: str, target: str) -> FetchObservation:
+    async def _live_fetch(
+        self, source: str, raw_target: str, target: str
+    ) -> FetchObservation:
         sanity = await self.run_blocking(
             check_target_ports,
             raw_target,
@@ -257,10 +278,18 @@ class FetchExecutor:
         )
         return fetch
 
-    def _write_cache(self, source: str, target: str, observation: FetchObservation) -> CacheInfo:
+    def _write_cache(
+        self, source: str, target: str, observation: FetchObservation
+    ) -> CacheInfo:
         policy = getattr(self.args, "cache", "use")
         disposition = cache_disposition(observation)
-        lookup = "refresh" if policy == "refresh" else "bypass" if policy == "off" else "miss"
+        lookup = (
+            "refresh"
+            if policy == "refresh"
+            else "bypass"
+            if policy == "off"
+            else "miss"
+        )
         if policy == "off":
             return CacheInfo(
                 policy=policy,

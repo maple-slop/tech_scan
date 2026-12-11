@@ -66,9 +66,7 @@ class BuiltinProvider(Provider):
         self._add_implied_findings(findings)
         return list(findings.values())
 
-    def _add_implied_findings(
-        self, findings: dict[tuple[str, str], Finding]
-    ) -> None:
+    def _add_implied_findings(self, findings: dict[tuple[str, str], Finding]) -> None:
         changed = True
         while changed:
             changed = False

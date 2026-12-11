@@ -38,7 +38,10 @@ def node_attributes(node: object) -> dict[str, str]:
     raw = getattr(node, "attributes", None)
     if not isinstance(raw, dict):
         return {}
-    return {str(key).lower(): "" if value is None else str(value) for key, value in raw.items()}
+    return {
+        str(key).lower(): "" if value is None else str(value)
+        for key, value in raw.items()
+    }
 
 
 def _same_host_embedded_urls(fetch: FetchResult, url_attrs: list[str]) -> list[str]:
@@ -53,7 +56,9 @@ def _same_host_embedded_urls(fetch: FetchResult, url_attrs: list[str]) -> list[s
     seen: set[str] = set()
     urls: list[str] = []
     for candidate in candidates:
-        if not candidate or candidate.startswith(("mailto:", "tel:", "javascript:", "#")):
+        if not candidate or candidate.startswith(
+            ("mailto:", "tel:", "javascript:", "#")
+        ):
             continue
         absolute = urljoin(base_url, candidate)
         if not same_hostname(base_url, absolute):
@@ -75,7 +80,9 @@ def _resolved_script_urls(
     urls: list[str] = []
 
     for resource in script_resources:
-        is_ok = not resource.error and (resource.status is None or 200 <= resource.status < 400)
+        is_ok = not resource.error and (
+            resource.status is None or 200 <= resource.status < 400
+        )
         if not is_ok:
             if resource.url:
                 failed_urls.add(resource.url)
@@ -145,8 +152,12 @@ class DetectionSignals:
         signals = cls(
             body=body,
             body_search=SearchText(body),
-            headers={str(key).lower(): str(value) for key, value in fetch.headers.items()},
-            cookies={str(key).lower(): str(value) for key, value in fetch.cookies.items()},
+            headers={
+                str(key).lower(): str(value) for key, value in fetch.headers.items()
+            },
+            cookies={
+                str(key).lower(): str(value) for key, value in fetch.cookies.items()
+            },
             script_resources=script_resources,
             script_body_resources=script_body_resources,
             text_resources=[

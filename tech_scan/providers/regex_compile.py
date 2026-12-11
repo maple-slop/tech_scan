@@ -56,7 +56,9 @@ class LazySearchPattern:
         if self.required_literal is None:
             return True
         if isinstance(string, SearchText):
-            haystack = string.text if self._literal_case_sensitive else string.lower_text
+            haystack = (
+                string.text if self._literal_case_sensitive else string.lower_text
+            )
         else:
             haystack = string if self._literal_case_sensitive else string.lower()
         return self.required_literal in haystack
@@ -138,7 +140,9 @@ def extract_literal(pattern: str, *, case_sensitive: bool = False) -> str | None
     return s if case_sensitive else s.lower()
 
 
-def extract_required_literal(pattern: str, *, case_sensitive: bool = False) -> str | None:
+def extract_required_literal(
+    pattern: str, *, case_sensitive: bool = False
+) -> str | None:
     literal = extract_literal(pattern, case_sensitive=case_sensitive)
     if literal is not None:
         return literal

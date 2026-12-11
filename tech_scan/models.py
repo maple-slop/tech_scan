@@ -284,8 +284,7 @@ class ScanResult:
             providers=[str(item) for item in data.get("providers") or []],
             cache=CacheInfo.from_json(data["cache"]),
             observations=[
-                Observation.from_json(item)
-                for item in data.get("observations") or []
+                Observation.from_json(item) for item in data.get("observations") or []
             ],
             technologies=[
                 TechnologyResult.from_json(item)
@@ -304,7 +303,9 @@ class ScanResult:
             "fetch_mode": self.fetch_mode,
             "providers": list(self.providers),
             "cache": self.cache.to_json(),
-            "observations": [observation.to_json() for observation in self.observations],
+            "observations": [
+                observation.to_json() for observation in self.observations
+            ],
             "technologies": [technology.to_json() for technology in self.technologies],
             "error": self.error,
         }

@@ -254,7 +254,9 @@ def fetch_requests(
             script_url = urljoin(base_url, src)
             if is_blocked_script_url(script_url, base_url):
                 if diagnostics:
-                    diagnostics.log(3, f"requests script skipped by adblock: {script_url}")
+                    diagnostics.log(
+                        3, f"requests script skipped by adblock: {script_url}"
+                    )
                 continue
             script_urls.append((index, script_url))
         resources.extend(
@@ -283,9 +285,13 @@ def fetch_requests(
     except requests.RequestException as exc:
         if diagnostics:
             diagnostics.exception(2, f"requests fetch failed: {url}", exc)
-        error = exception_with_traceback(exc) if include_traceback else short_exception(exc)
+        error = (
+            exception_with_traceback(exc) if include_traceback else short_exception(exc)
+        )
 
-    error_resource = make_error_resource("document:0", "document", url, error or "request failed")
+    error_resource = make_error_resource(
+        "document:0", "document", url, error or "request failed"
+    )
     return FetchResult(
         input=target_input,
         url=url,

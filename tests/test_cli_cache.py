@@ -36,7 +36,9 @@ def args_for(db, refresh=False, mode="requests", verbosity=0, cache=None):
     )
 
 
-def scan_target(raw_target, args, providers_requested, provider_names, browser_session=None):
+def scan_target(
+    raw_target, args, providers_requested, provider_names, browser_session=None
+):
     return scan_concrete_target(
         raw_target,
         f"https://{raw_target}",
@@ -52,7 +54,9 @@ class CliCacheTests(unittest.TestCase):
         self.sanity_patch = None
         self.sanity_mock = None
         self.set_sanity_result(
-            SanityResult("ok", "example.com", (443,), open_ip="192.0.2.1", open_port=443)
+            SanityResult(
+                "ok", "example.com", (443,), open_ip="192.0.2.1", open_port=443
+            )
         )
 
     def tearDown(self):
@@ -94,11 +98,21 @@ class CliCacheTests(unittest.TestCase):
                 ),
             ]
 
-            with patch("tech_scan.fetch_pipeline.fetch_requests", side_effect=fetches) as fetch_mock:
-                results = scan_input("example.com", args_for(db), ["builtin"], ["builtin"])
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", side_effect=fetches
+            ) as fetch_mock:
+                results = scan_input(
+                    "example.com", args_for(db), ["builtin"], ["builtin"]
+                )
 
-        self.assertEqual([result["url"] for result in results], ["http://example.com", "https://example.com"])
-        self.assertEqual([call.args[1] for call in fetch_mock.call_args_list], ["http://example.com", "https://example.com"])
+        self.assertEqual(
+            [result["url"] for result in results],
+            ["http://example.com", "https://example.com"],
+        )
+        self.assertEqual(
+            [call.args[1] for call in fetch_mock.call_args_list],
+            ["http://example.com", "https://example.com"],
+        )
 
     def test_scan_runner_builds_detection_signals_once_per_fetch(self):
         class FakeProvider:
@@ -153,7 +167,9 @@ class CliCacheTests(unittest.TestCase):
 
     def test_async_blocking_runner_avoids_default_asyncio_executor(self):
         async def run():
-            with patch("asyncio.to_thread", side_effect=AssertionError("default executor path")):
+            with patch(
+                "asyncio.to_thread", side_effect=AssertionError("default executor path")
+            ):
                 return await run_blocking_in_thread(lambda value: value + 1, 41)
 
         self.assertEqual(asyncio.run(run()), 42)
@@ -185,10 +201,18 @@ class CliCacheTests(unittest.TestCase):
             ]
 
             with patch("tech_scan.fetch_pipeline.fetch_requests", side_effect=fetches):
-                results = scan_input("example.com", args_for(db), ["builtin"], ["builtin"])
+                results = scan_input(
+                    "example.com", args_for(db), ["builtin"], ["builtin"]
+                )
 
-        self.assertEqual([result["url"] for result in results], ["http://example.com", "https://example.com"])
-        self.assertEqual([result["final_url"] for result in results], ["https://example.com", "https://example.com"])
+        self.assertEqual(
+            [result["url"] for result in results],
+            ["http://example.com", "https://example.com"],
+        )
+        self.assertEqual(
+            [result["final_url"] for result in results],
+            ["https://example.com", "https://example.com"],
+        )
 
     def test_bare_domain_same_host_redirect_alias_avoids_second_fetch(self):
         with TemporaryDirectory() as tmpdir:
@@ -226,11 +250,20 @@ class CliCacheTests(unittest.TestCase):
                 primary_resource_id=document.id,
             )
 
-            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as fetch_mock:
-                results = scan_input("example.com", args_for(db), ["builtin"], ["builtin"])
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
+                results = scan_input(
+                    "example.com", args_for(db), ["builtin"], ["builtin"]
+                )
 
-        self.assertEqual([result["url"] for result in results], ["http://example.com", "https://example.com"])
-        self.assertEqual([result["cache"]["lookup"] for result in results], ["miss", "hit"])
+        self.assertEqual(
+            [result["url"] for result in results],
+            ["http://example.com", "https://example.com"],
+        )
+        self.assertEqual(
+            [result["cache"]["lookup"] for result in results], ["miss", "hit"]
+        )
         self.assertEqual(fetch_mock.call_count, 1)
         self.assertEqual(self.sanity_mock.call_count, 1)
 
@@ -248,8 +281,12 @@ class CliCacheTests(unittest.TestCase):
                 mode="requests",
             )
 
-            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as fetch_mock:
-                results = scan_input("https://example.com", args_for(db), ["builtin"], ["builtin"])
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
+                results = scan_input(
+                    "https://example.com", args_for(db), ["builtin"], ["builtin"]
+                )
 
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["url"], "https://example.com")
@@ -282,8 +319,12 @@ class CliCacheTests(unittest.TestCase):
                 mode="requests",
             )
 
-            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as fetch_mock:
-                first = scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
+                first = scan_target(
+                    "example.com", args_for(db), ["builtin"], ["builtin"]
+                )
                 second = scan_target(
                     "example.com",
                     args_for(db),
@@ -315,7 +356,9 @@ class CliCacheTests(unittest.TestCase):
                 mode="requests",
             )
 
-            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as fetch_mock:
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
                 scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
                 refreshed = scan_target(
                     "example.com",
@@ -345,7 +388,9 @@ class CliCacheTests(unittest.TestCase):
             )
 
             with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
-                with patch("tech_scan.fetch_pipeline.fetch_browser_async") as browser_mock:
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_browser_async"
+                ) as browser_mock:
                     result = scan_target(
                         "example.com",
                         args_for(db, mode="auto"),
@@ -382,7 +427,10 @@ class CliCacheTests(unittest.TestCase):
             )
             args = args_for(db, mode="browser")
 
-            with patch("tech_scan.fetch_pipeline.fetch_browser_async", side_effect=[first_fetch, second_fetch]) as fetch_mock:
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_browser_async",
+                side_effect=[first_fetch, second_fetch],
+            ) as fetch_mock:
                 with patch.dict("os.environ", {"CHROMIUM_PATH": "/old/chrome"}):
                     first = scan_target("example.com", args, ["builtin"], ["builtin"])
                 with patch.dict("os.environ", {"CHROMIUM_PATH": "/new/chrome"}):
@@ -422,7 +470,10 @@ class CliCacheTests(unittest.TestCase):
             )
             args = args_for(db, mode="browser")
 
-            with patch("tech_scan.fetch_pipeline.fetch_browser_async", side_effect=[failed_fetch, successful_fetch]) as fetch_mock:
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_browser_async",
+                side_effect=[failed_fetch, successful_fetch],
+            ) as fetch_mock:
                 first = scan_target("example.com", args, ["builtin"], ["builtin"])
                 second = scan_target("example.com", args, ["builtin"], ["builtin"])
 
@@ -448,7 +499,9 @@ class CliCacheTests(unittest.TestCase):
                 mode="requests",
             )
 
-            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=redirect_fetch) as fetch_mock:
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=redirect_fetch
+            ) as fetch_mock:
                 first = scan_input(
                     "https://example.com",
                     args_for(db),
@@ -508,7 +561,9 @@ class CliCacheTests(unittest.TestCase):
                 primary_resource_id=document.id,
             )
 
-            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as fetch_mock:
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
                 first = scan_concrete_target(
                     "example.com",
                     "http://example.com",
@@ -547,7 +602,10 @@ class CliCacheTests(unittest.TestCase):
             )
             args = args_for(db, mode="browser")
 
-            with patch("tech_scan.fetch_pipeline.fetch_browser_async", return_value=blocked_fetch) as fetch_mock:
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_browser_async",
+                return_value=blocked_fetch,
+            ) as fetch_mock:
                 first = scan_target("example.com", args, ["builtin"], ["builtin"])
                 second = scan_target("example.com", args, ["builtin"], ["builtin"])
 
@@ -586,7 +644,10 @@ class CliCacheTests(unittest.TestCase):
             )
 
             with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
-                with patch("tech_scan.fetch_pipeline.fetch_browser_async", return_value=browser_fetch):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_browser_async",
+                    return_value=browser_fetch,
+                ):
                     result = scan_target("example.com", args, ["builtin"], ["builtin"])
 
             self.assertEqual(result["fetch_mode"], "browser")
@@ -621,7 +682,10 @@ class CliCacheTests(unittest.TestCase):
             )
 
             with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
-                with patch("tech_scan.fetch_pipeline.fetch_browser_async", return_value=browser_fetch):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_browser_async",
+                    return_value=browser_fetch,
+                ):
                     result = scan_target("example.com", args, ["builtin"], ["builtin"])
 
             self.assertEqual(result["fetch_mode"], "browser")
@@ -655,7 +719,10 @@ class CliCacheTests(unittest.TestCase):
             )
 
             with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
-                with patch("tech_scan.fetch_pipeline.fetch_browser_async", return_value=browser_fetch):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_browser_async",
+                    return_value=browser_fetch,
+                ):
                     result = scan_target("example.com", args, ["builtin"], ["builtin"])
 
         self.assertEqual(result["fetch_mode"], "requests")
@@ -671,7 +738,9 @@ class CliCacheTests(unittest.TestCase):
             result["observations"],
         )
 
-    def test_auto_mode_cached_requests_does_not_live_fetch_missing_browser_fallback(self):
+    def test_auto_mode_cached_requests_does_not_live_fetch_missing_browser_fallback(
+        self,
+    ):
         with TemporaryDirectory() as tmpdir:
             db = Path(tmpdir) / "results.db"
             blocked = FetchResult(
@@ -685,11 +754,18 @@ class CliCacheTests(unittest.TestCase):
                 mode="requests",
             )
             with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=blocked):
-                scan_target("example.com", args_for(db, mode="requests"), ["builtin"], ["builtin"])
+                scan_target(
+                    "example.com",
+                    args_for(db, mode="requests"),
+                    ["builtin"],
+                    ["builtin"],
+                )
 
             self.sanity_mock.reset_mock()
             with patch("tech_scan.fetch_pipeline.fetch_browser_async") as browser_mock:
-                result = scan_target("example.com", args_for(db, mode="auto"), ["builtin"], ["builtin"])
+                result = scan_target(
+                    "example.com", args_for(db, mode="auto"), ["builtin"], ["builtin"]
+                )
 
         self.assertEqual(result["fetch_mode"], "requests")
         self.assertEqual(result["cache"]["lookup"], "hit")
@@ -731,13 +807,27 @@ class CliCacheTests(unittest.TestCase):
                 mode="browser",
             )
             with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=blocked):
-                scan_target("example.com", args_for(db, mode="requests"), ["builtin"], ["builtin"])
-            with patch("tech_scan.fetch_pipeline.fetch_browser_async", return_value=rendered):
-                scan_target("example.com", args_for(db, mode="browser"), ["builtin"], ["builtin"])
+                scan_target(
+                    "example.com",
+                    args_for(db, mode="requests"),
+                    ["builtin"],
+                    ["builtin"],
+                )
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_browser_async", return_value=rendered
+            ):
+                scan_target(
+                    "example.com",
+                    args_for(db, mode="browser"),
+                    ["builtin"],
+                    ["builtin"],
+                )
 
             self.sanity_mock.reset_mock()
             with patch("tech_scan.fetch_pipeline.fetch_browser_async") as browser_mock:
-                result = scan_target("example.com", args_for(db, mode="auto"), ["builtin"], ["builtin"])
+                result = scan_target(
+                    "example.com", args_for(db, mode="auto"), ["builtin"], ["builtin"]
+                )
 
         self.assertEqual(result["fetch_mode"], "browser")
         self.assertEqual(result["cache"]["lookup"], "hit")
@@ -765,7 +855,10 @@ class CliCacheTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             db = Path(tmpdir) / "results.db"
-            with patch("tech_scan.fetch_pipeline.fetch_requests", side_effect=fake_fetch_requests):
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests",
+                side_effect=fake_fetch_requests,
+            ):
                 quiet = scan_target(
                     "example.com",
                     args_for(db, mode="requests", verbosity=0),
@@ -828,7 +921,9 @@ class CliCacheTests(unittest.TestCase):
                 scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
             self.sanity_mock.reset_mock()
             with patch("tech_scan.fetch_pipeline.fetch_requests") as fetch_mock:
-                result = scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
+                result = scan_target(
+                    "example.com", args_for(db), ["builtin"], ["builtin"]
+                )
 
             self.assertEqual(result["cache"]["lookup"], "hit")
             self.assertIsNotNone(result["cache"]["created_at"])
@@ -848,7 +943,9 @@ class CliCacheTests(unittest.TestCase):
         with TemporaryDirectory() as tmpdir:
             db = Path(tmpdir) / "results.db"
             with patch("tech_scan.fetch_pipeline.fetch_requests") as fetch_mock:
-                result = scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
+                result = scan_target(
+                    "example.com", args_for(db), ["builtin"], ["builtin"]
+                )
 
             fetch_mock.assert_not_called()
             self.assertIsNone(result["status"])
@@ -894,8 +991,12 @@ class CliCacheTests(unittest.TestCase):
                 body="ok",
                 mode="requests",
             )
-            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch) as fetch_mock:
-                result = scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
+                result = scan_target(
+                    "example.com", args_for(db), ["builtin"], ["builtin"]
+                )
 
             self.assertEqual(result["status"], 200)
             fetch_mock.assert_called_once()
@@ -935,7 +1036,9 @@ class CliCacheTests(unittest.TestCase):
                 mode="requests",
             )
             with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
-                result = scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
+                result = scan_target(
+                    "example.com", args_for(db), ["builtin"], ["builtin"]
+                )
 
         self.assertEqual(
             result["observations"],
@@ -963,7 +1066,9 @@ class CliCacheTests(unittest.TestCase):
                 mode="requests",
             )
             with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
-                result = scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
+                result = scan_target(
+                    "example.com", args_for(db), ["builtin"], ["builtin"]
+                )
 
         self.assertEqual(
             result["observations"],
@@ -988,7 +1093,9 @@ class CliCacheTests(unittest.TestCase):
         self.assertEqual(result["cache"]["lookup"], "miss")
         self.assertEqual(result["cache"]["write"], "not_attempted")
         self.assertEqual(result["cache"]["reason"], "cache-only-miss")
-        self.assertEqual(result["error"], "cache-only miss; no cached fetch observation for target")
+        self.assertEqual(
+            result["error"], "cache-only miss; no cached fetch observation for target"
+        )
         self.assertEqual(result["technologies"], [])
         sanity_mock.assert_not_called()
         fetch_mock.assert_not_called()

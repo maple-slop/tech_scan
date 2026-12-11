@@ -41,6 +41,8 @@ def chromium_identity() -> str:
 def fetch_identity(args: argparse.Namespace, mode: str) -> str:
     parts = [tls_identity(args.ca_bundle, args.insecure)]
     if mode == "browser":
-        parts.append(browser_extension_identity(not getattr(args, "no_browser_extension", False)))
+        parts.append(
+            browser_extension_identity(not getattr(args, "no_browser_extension", False))
+        )
         parts.append(chromium_identity())
     return "|".join(parts)
