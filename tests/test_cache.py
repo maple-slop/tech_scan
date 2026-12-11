@@ -2,6 +2,7 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from tech_scan.cache import (
     FETCH_PROFILE_VERSION,
@@ -530,6 +531,67 @@ class CacheTests(unittest.TestCase):
                         "default|extension:ubol:2026.628.2035",
                     )
                 )
+
+    def test_has_checks_existence_and_ttl_without_deserializing_observation(self):
+        with TemporaryDirectory() as tmpdir:
+            with CacheStore(Path(tmpdir) / "results.db") as cache:
+                self.assertFalse(
+                    cache.has("https://example.com", "requests", None, 86400, "default")
+                )
+                cache.set(
+                    "https://example.com", "requests", None, make_fetch(), "default"
+                )
+
+                with patch(
+                    "tech_scan.cache.json.loads",
+                    side_effect=AssertionError("should not deserialize observation"),
+                ):
+                    self.assertTrue(
+                        cache.has(
+                            "https://example.com", "requests", None, 86400, "default"
+                        )
+                    )
+                    self.assertFalse(
+                        cache.has(
+                            "https://example.com", "browser", None, 86400, "default"
+                        )
+                    )
+                    self.assertFalse(
+                        cache.has(
+                            "https://example.com",
+                            "requests",
+                            "http://proxy:8080",
+                            86400,
+                            "default",
+                        )
+                    )
+                    self.assertFalse(
+                        cache.has(
+                            "https://example.com", "requests", None, 86400, "insecure"
+                        )
+                    )
+
+                cache.conn.execute(
+                    "UPDATE fetch_records SET updated_at = ?",
+                    (int(time.time()) - 100,),
+                )
+                cache.conn.commit()
+
+                with patch(
+                    "tech_scan.cache.json.loads",
+                    side_effect=AssertionError("should not deserialize observation"),
+                ):
+                    self.assertFalse(
+                        cache.has("https://example.com", "requests", None, 1, "default")
+                    )
+                    self.assertTrue(
+                        cache.has("https://example.com", "requests", None, 0, "default")
+                    )
+                    self.assertTrue(
+                        cache.has(
+                            "https://example.com", "requests", None, -1, "default"
+                        )
+                    )
 
 
 if __name__ == "__main__":

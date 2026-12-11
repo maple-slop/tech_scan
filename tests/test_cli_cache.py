@@ -17,17 +17,27 @@ from tech_scan.scanner import (
 from tech_scan.sanity import SanityResult
 
 
-def args_for(db, refresh=False, mode="requests", verbosity=0, cache=None):
+def args_for(
+    db,
+    refresh=False,
+    mode="requests",
+    verbosity=0,
+    cache=None,
+    skip_cached=False,
+    cache_ttl=86400,
+    proxy=None,
+):
     return argparse.Namespace(
         db=db,
         mode=mode,
-        proxy=None,
+        proxy=proxy,
         timeout=1,
         sanity_timeout=1,
         concurrency=1,
-        cache_ttl=86400,
+        cache_ttl=cache_ttl,
         refresh=refresh,
         cache=cache or ("refresh" if refresh else "use"),
+        skip_cached=skip_cached,
         output="jsonl",
         verbosity=verbosity,
         ca_bundle=None,
@@ -1139,6 +1149,412 @@ class CliCacheTests(unittest.TestCase):
         self.assertEqual(result["technologies"][0]["name"], "nginx")
         self.sanity_mock.assert_not_called()
         fetch_mock.assert_not_called()
+
+    def test_skip_cached_requests_skips_hit_without_deserializing_or_detecting(self):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            cached_fetch = FetchResult(
+                input="https://a.example",
+                url="https://a.example",
+                final_url="https://a.example",
+                status=200,
+                headers={"server": "nginx"},
+                cookies={},
+                body="<html>cached</html>",
+                mode="requests",
+            )
+            fresh_fetch = FetchResult(
+                input="https://b.example",
+                url="https://b.example",
+                final_url="https://b.example",
+                status=200,
+                headers={"server": "Apache"},
+                cookies={},
+                body="<html>fresh</html>",
+                mode="requests",
+            )
+
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=cached_fetch
+            ):
+                scan_input(
+                    "https://a.example", args_for(db), ["builtin"], ["builtin"]
+                )
+
+            self.sanity_mock.reset_mock()
+            stderr = io.StringIO()
+            skip_args = args_for(db, mode="requests", verbosity=3, skip_cached=True)
+            skip_args._diagnostics = Diagnostics(verbosity=3, stream=stderr)
+            emitted = []
+
+            with patch(
+                "tech_scan.cache.CacheStore.get",
+                side_effect=AssertionError("should not read cached observation"),
+            ):
+                with patch(
+                    "tech_scan.scanner.DetectionSignals.from_fetch",
+                    side_effect=AssertionError("should not run detection"),
+                ):
+                    with patch("tech_scan.fetch_pipeline.fetch_requests") as fetch_mock:
+                        skipped = scan_input(
+                            "https://a.example",
+                            skip_args,
+                            ["builtin"],
+                            ["builtin"],
+                            emit_result=emitted.append,
+                        )
+
+            self.assertEqual(skipped, [])
+            self.assertEqual(emitted, [])
+            self.assertIn("cache skip: target=https://a.example source=requests", stderr.getvalue())
+            self.sanity_mock.assert_not_called()
+            fetch_mock.assert_not_called()
+
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fresh_fetch
+            ) as fetch_mock:
+                fresh = scan_input(
+                    "https://b.example",
+                    skip_args,
+                    ["builtin"],
+                    ["builtin"],
+                    emit_result=emitted.append,
+                )
+
+            self.assertEqual(len(fresh), 1)
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(fresh[0]["url"], "https://b.example")
+            self.assertEqual(fresh[0]["technologies"][0]["name"], "Apache")
+            fetch_mock.assert_called_once()
+
+    def test_skip_cached_browser_skips_hit_without_deserializing_or_fetching(self):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            rendered = FetchResult(
+                input="https://example.com",
+                url="https://example.com",
+                final_url="https://example.com",
+                status=200,
+                headers={"server": "nginx"},
+                cookies={},
+                body="<html>rendered</html>",
+                mode="browser",
+            )
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_browser_async", return_value=rendered
+            ):
+                scan_target(
+                    "example.com",
+                    args_for(db, mode="browser"),
+                    ["builtin"],
+                    ["builtin"],
+                )
+
+            self.sanity_mock.reset_mock()
+            with patch(
+                "tech_scan.cache.CacheStore.get",
+                side_effect=AssertionError("should not read cached observation"),
+            ):
+                with patch(
+                    "tech_scan.scanner.DetectionSignals.from_fetch",
+                    side_effect=AssertionError("should not run detection"),
+                ):
+                    with patch(
+                        "tech_scan.fetch_pipeline.fetch_browser_async"
+                    ) as browser_mock:
+                        result = scan_target(
+                            "example.com",
+                            args_for(db, mode="browser", skip_cached=True),
+                            ["builtin"],
+                            ["builtin"],
+                        )
+
+            self.assertIsNone(result)
+            self.sanity_mock.assert_not_called()
+            browser_mock.assert_not_called()
+
+    def test_skip_cached_auto_skips_when_requests_cached_without_detecting(self):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            blocked = FetchResult(
+                input="example.com",
+                url="https://example.com",
+                final_url="https://example.com",
+                status=403,
+                headers={"server": "cloudflare", "cf-ray": "abc"},
+                cookies={},
+                body="Just a moment",
+                mode="requests",
+            )
+            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=blocked):
+                scan_target(
+                    "example.com",
+                    args_for(db, mode="requests"),
+                    ["builtin"],
+                    ["builtin"],
+                )
+
+            self.sanity_mock.reset_mock()
+            with patch(
+                "tech_scan.cache.CacheStore.get",
+                side_effect=AssertionError("should not read cached observation"),
+            ):
+                with patch(
+                    "tech_scan.scanner.DetectionSignals.from_fetch",
+                    side_effect=AssertionError("should not run detection"),
+                ):
+                    with patch(
+                        "tech_scan.fetch_pipeline.fetch_browser_async"
+                    ) as browser_mock:
+                        result = scan_target(
+                            "example.com",
+                            args_for(db, mode="auto", skip_cached=True),
+                            ["builtin"],
+                            ["builtin"],
+                        )
+
+            self.assertIsNone(result)
+            self.sanity_mock.assert_not_called()
+            browser_mock.assert_not_called()
+
+    def test_skip_cached_auto_skips_cached_browser_fallback_after_live_requests(self):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            blocked = FetchResult(
+                input="example.com",
+                url="https://example.com",
+                final_url="https://example.com",
+                status=403,
+                headers={"server": "cloudflare", "cf-ray": "abc"},
+                cookies={},
+                body="Just a moment",
+                mode="requests",
+            )
+            rendered = FetchResult(
+                input="example.com",
+                url="https://example.com",
+                final_url="https://example.com",
+                status=200,
+                headers={"server": "nginx"},
+                cookies={},
+                body="rendered",
+                mode="browser",
+            )
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_browser_async", return_value=rendered
+            ):
+                scan_target(
+                    "example.com",
+                    args_for(db, mode="browser"),
+                    ["builtin"],
+                    ["builtin"],
+                )
+
+            detect_modes = []
+            orig_detect = ScanRunner._detect
+
+            def track_detect(runner, fetch, mode, target):
+                detect_modes.append(mode)
+                return orig_detect(runner, fetch, mode, target)
+
+            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=blocked):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_browser_async"
+                ) as browser_mock:
+                    with patch.object(ScanRunner, "_detect", new=track_detect):
+                        result = scan_target(
+                            "example.com",
+                            args_for(db, mode="auto", skip_cached=True),
+                            ["builtin"],
+                            ["builtin"],
+                        )
+
+            self.assertIsNone(result)
+            self.assertEqual(detect_modes, ["requests"])
+            browser_mock.assert_not_called()
+
+    def test_skip_cached_bare_domain_redirect_alias_skips_second_candidate(self):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            redirect = ResourceObservation(
+                id="redirect:0",
+                kind="redirect",
+                url="http://example.com",
+                final_url="https://example.com",
+                status=301,
+                headers={"location": "https://example.com"},
+                cookies={},
+                body="",
+            )
+            document = ResourceObservation(
+                id="document:0",
+                kind="document",
+                url="http://example.com",
+                final_url="https://example.com",
+                status=200,
+                headers={"server": "Apache"},
+                cookies={},
+                body="ok",
+            )
+            fetch = FetchResult(
+                input="example.com",
+                url=document.url,
+                final_url=document.final_url,
+                status=document.status,
+                headers=document.headers,
+                cookies=document.cookies,
+                body=document.body,
+                mode="requests",
+                resources=[redirect, document],
+                primary_resource_id=document.id,
+            )
+
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
+                results = scan_input(
+                    "example.com",
+                    args_for(db, skip_cached=True),
+                    ["builtin"],
+                    ["builtin"],
+                )
+
+        self.assertEqual([result["url"] for result in results], ["http://example.com"])
+        self.assertEqual(fetch_mock.call_count, 1)
+
+    def test_skip_cached_respects_ttl_and_proxy_identity(self):
+        import time
+        from tech_scan.cache import CacheStore
+
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            fetch = FetchResult(
+                input="example.com",
+                url="https://example.com",
+                final_url="https://example.com",
+                status=200,
+                headers={"server": "nginx"},
+                cookies={},
+                body="ok",
+                mode="requests",
+            )
+            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
+                scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
+
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
+                proxied = scan_target(
+                    "example.com",
+                    args_for(db, skip_cached=True, proxy="http://127.0.0.1:8080"),
+                    ["builtin"],
+                    ["builtin"],
+                )
+            self.assertIsNotNone(proxied)
+            fetch_mock.assert_called_once()
+
+            with CacheStore(db) as store:
+                store.conn.execute(
+                    "UPDATE fetch_records SET updated_at = ?",
+                    (int(time.time()) - 100,),
+                )
+                store.conn.commit()
+
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
+                expired = scan_target(
+                    "example.com",
+                    args_for(db, skip_cached=True, cache_ttl=1),
+                    ["builtin"],
+                    ["builtin"],
+                )
+            self.assertIsNotNone(expired)
+            fetch_mock.assert_called_once()
+
+    def test_skip_cached_with_cache_only_skips_hits_and_emits_misses(self):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            fetch = FetchResult(
+                input="https://cached.example",
+                url="https://cached.example",
+                final_url="https://cached.example",
+                status=200,
+                headers={"server": "nginx"},
+                cookies={},
+                body="ok",
+                mode="requests",
+            )
+            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
+                scan_input(
+                    "https://cached.example", args_for(db), ["builtin"], ["builtin"]
+                )
+
+            only_skip_args = args_for(db, mode="auto", cache="only", skip_cached=True)
+            with patch(
+                "tech_scan.cache.CacheStore.get",
+                side_effect=AssertionError("should not read cached observation"),
+            ):
+                with patch(
+                    "tech_scan.scanner.DetectionSignals.from_fetch",
+                    side_effect=AssertionError("should not run detection"),
+                ):
+                    hit_results = scan_input(
+                        "https://cached.example",
+                        only_skip_args,
+                        ["builtin"],
+                        ["builtin"],
+                    )
+            self.assertEqual(hit_results, [])
+
+            miss_results = scan_input(
+                "https://missing.example",
+                only_skip_args,
+                ["builtin"],
+                ["builtin"],
+            )
+            self.assertEqual(len(miss_results), 1)
+            self.assertEqual(miss_results[0]["cache"]["reason"], "cache-only-miss")
+
+    def test_skip_cached_with_cache_refresh_and_off_does_not_skip(self):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            fetch = FetchResult(
+                input="example.com",
+                url="https://example.com",
+                final_url="https://example.com",
+                status=200,
+                headers={"server": "nginx"},
+                cookies={},
+                body="ok",
+                mode="requests",
+            )
+            with patch("tech_scan.fetch_pipeline.fetch_requests", return_value=fetch):
+                scan_target("example.com", args_for(db), ["builtin"], ["builtin"])
+
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_requests", return_value=fetch
+            ) as fetch_mock:
+                refreshed = scan_target(
+                    "example.com",
+                    args_for(db, cache="refresh", skip_cached=True),
+                    ["builtin"],
+                    ["builtin"],
+                )
+                bypassed = scan_target(
+                    "example.com",
+                    args_for(db, cache="off", skip_cached=True),
+                    ["builtin"],
+                    ["builtin"],
+                )
+
+            self.assertIsNotNone(refreshed)
+            assert refreshed is not None
+            self.assertEqual(refreshed["cache"]["lookup"], "refresh")
+            self.assertIsNotNone(bypassed)
+            assert bypassed is not None
+            self.assertEqual(bypassed["cache"]["lookup"], "bypass")
+            self.assertEqual(fetch_mock.call_count, 2)
 
 
 if __name__ == "__main__":

@@ -239,6 +239,30 @@ class CacheStore:
             [target, source, proxy or "", identity or "", FETCH_PROFILE_VERSION]
         )
 
+    def has(
+        self,
+        target: str,
+        source: str,
+        proxy: str | None,
+        ttl: int,
+        identity: str | None = None,
+    ) -> bool:
+        key = self.key(target, source, proxy, identity)
+        row = self.conn.execute(
+            """
+            SELECT updated_at
+            FROM fetch_records
+            WHERE cache_key = ?
+            """,
+            (key,),
+        ).fetchone()
+        if not row:
+            return False
+        updated_at = int(row[0])
+        if ttl > 0 and int(time.time()) - updated_at > ttl:
+            return False
+        return True
+
     def get(
         self,
         target: str,

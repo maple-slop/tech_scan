@@ -242,6 +242,14 @@ class OutputTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 parse_args(["scan", "--refresh"])
 
+    def test_skip_cached_flag(self):
+        self.assertFalse(parse_args(["scan"]).skip_cached)
+        self.assertTrue(parse_args(["scan", "--skip-cached"]).skip_cached)
+        for policy in ["use", "refresh", "only", "off"]:
+            parsed = parse_args(["scan", "--cache", policy, "--skip-cached"])
+            self.assertEqual(parsed.cache, policy)
+            self.assertTrue(parsed.skip_cached)
+
     def test_subcommand_is_required(self):
         with redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as raised:
@@ -1714,6 +1722,99 @@ class OutputTests(unittest.TestCase):
             format_evidence({"source": "body", "detail": "html"}),
             "body: html",
         )
+
+    def test_main_skip_cached_resumes_requests_and_auto_scans_without_printing_hits(
+        self,
+    ):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            cached = FetchResult(
+                input="https://a.example",
+                url="https://a.example",
+                final_url="https://a.example",
+                status=200,
+                headers={"server": "nginx"},
+                cookies={},
+                body="<html>cached</html>",
+                mode="requests",
+            )
+            fresh = FetchResult(
+                input="https://b.example",
+                url="https://b.example",
+                final_url="https://b.example",
+                status=200,
+                headers={"server": "Apache"},
+                cookies={},
+                body="<html>fresh</html>",
+                mode="requests",
+            )
+            with CacheStore(db) as store:
+                store.set("https://a.example", "requests", None, cached, "default")
+
+            sanity = SanityResult(
+                "ok", "b.example", (443,), open_ip="192.0.2.1", open_port=443
+            )
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports", return_value=sanity
+            ):
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_requests", return_value=fresh
+                ) as fetch_mock:
+                    with patch(
+                        "sys.stdin",
+                        io.StringIO("https://a.example\nhttps://b.example\n"),
+                    ):
+                        stdout = io.StringIO()
+                        with redirect_stdout(stdout):
+                            rc = main(
+                                [
+                                    "scan",
+                                    "--db",
+                                    str(db),
+                                    "--mode",
+                                    "requests",
+                                    "--output",
+                                    "jsonl",
+                                    "--skip-cached",
+                                    "--concurrency",
+                                    "1",
+                                ]
+                            )
+
+            self.assertEqual(rc, 0)
+            lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
+            self.assertEqual([line["url"] for line in lines], ["https://b.example"])
+            fetch_mock.assert_called_once()
+
+            with patch(
+                "tech_scan.fetch_pipeline.check_target_ports"
+            ) as sanity_mock:
+                with patch("tech_scan.fetch_pipeline.fetch_requests") as fetch_mock:
+                    with patch(
+                        "sys.stdin",
+                        io.StringIO("https://a.example\nhttps://b.example\n"),
+                    ):
+                        stdout = io.StringIO()
+                        with redirect_stdout(stdout):
+                            rc = main(
+                                [
+                                    "scan",
+                                    "--db",
+                                    str(db),
+                                    "--mode",
+                                    "auto",
+                                    "--output",
+                                    "jsonl",
+                                    "--skip-cached",
+                                    "--concurrency",
+                                    "2",
+                                ]
+                            )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(stdout.getvalue(), "")
+            sanity_mock.assert_not_called()
+            fetch_mock.assert_not_called()
 
 
 if __name__ == "__main__":

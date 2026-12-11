@@ -160,6 +160,27 @@ class FetchExecutor:
         cache = self._write_cache(source, target, observation)
         return ResolvedObservation(observation, source, cache, network_used=True)
 
+    def has_cached(self, source: str, target: str) -> bool:
+        if not self.args.db.exists():
+            self.diagnostics.log(
+                3, f"cache probe miss: target={target} source={source}"
+            )
+            return False
+        identity = fetch_identity(self.args, source)
+        with CacheStore(self.args.db) as store:
+            hit = store.has(
+                target,
+                source,
+                self.args.proxy,
+                self.args.cache_ttl,
+                identity,
+            )
+        self.diagnostics.log(
+            3,
+            f"cache probe {'hit' if hit else 'miss'}: target={target} source={source}",
+        )
+        return hit
+
     def get_cached(self, source: str, target: str) -> ResolvedObservation | None:
         cache_policy = getattr(self.args, "cache", "use")
         identity = fetch_identity(self.args, source)

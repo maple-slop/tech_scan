@@ -105,6 +105,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     scan_parser.add_argument(
+        "--skip-cached",
+        action="store_true",
+        help=(
+            "Skip detection and output when a target hits the cache under the active "
+            "--cache policy. Useful for resuming an interrupted scan."
+        ),
+    )
+    scan_parser.add_argument(
         "--proxy",
         help=(
             "Proxy URL for fetching, for example http://127.0.0.1:8080 or socks5://127.0.0.1:9050. "

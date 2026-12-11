@@ -125,35 +125,82 @@ class ScanRunner:
         results = []
         for candidate in candidates:
             result = await self.scan_target_async(candidate.input, candidate.url)
+            if result is None:
+                continue
             results.append(result)
             if emit_result:
                 emit_result(result)
         return results
 
-    async def scan_target_async(self, raw_target: str, target: str) -> ScanResult:
+    async def scan_target_async(
+        self, raw_target: str, target: str
+    ) -> ScanResult | None:
         findings = []
         resolved: ResolvedObservation | None = None
         auto_observations: list[Observation] = []
+        cache_policy = getattr(self.args, "cache", "use")
+        skip_cached = bool(getattr(self.args, "skip_cached", False))
 
-        if getattr(self.args, "cache", "use") == "only":
+        if cache_policy == "only":
             sources = (
                 ["requests", "browser"]
                 if self.args.mode == "auto"
                 else [self.args.mode]
             )
+            if skip_cached:
+                for source in sources:
+                    if self.fetch_executor.has_cached(source, target):
+                        self.diagnostics.log(
+                            3,
+                            f"cache skip: target={target} source={source}",
+                        )
+                        return None
             resolved = self.fetch_executor.select_cache_only(
                 raw_target, target, sources
             )
+            if skip_cached and resolved.cache.lookup == "hit":
+                self.diagnostics.log(
+                    3,
+                    f"cache skip: target={target} source={resolved.fetch_mode}",
+                )
+                return None
             findings = self._detect(
                 resolved.observation, resolved.fetch_mode or "cache-only", target
             )
         elif self.args.mode in {"requests", "auto"}:
+            if (
+                skip_cached
+                and cache_policy == "use"
+                and self.fetch_executor.has_cached("requests", target)
+            ):
+                self.diagnostics.log(
+                    3,
+                    f"cache skip: target={target} source=requests",
+                )
+                return None
             resolved = await self.fetch_executor.resolve(
                 "requests",
                 raw_target,
                 target,
             )
+            if skip_cached and resolved.cache.lookup == "hit":
+                self.diagnostics.log(
+                    3,
+                    f"cache skip: target={target} source=requests",
+                )
+                return None
             findings = self._detect(resolved.observation, "requests", target)
+        elif self.args.mode == "browser":
+            if (
+                skip_cached
+                and cache_policy == "use"
+                and self.fetch_executor.has_cached("browser", target)
+            ):
+                self.diagnostics.log(
+                    3,
+                    f"cache skip: target={target} source=browser",
+                )
+                return None
 
         fallback_reason = self._fallback_reason(
             resolved.observation if resolved else None, len(findings)
@@ -173,9 +220,21 @@ class ScanRunner:
                 auto_observations,
             )
             if browser_resolved is not None and not browser_resolved.observation.error:
+                if skip_cached and browser_resolved.cache.lookup == "hit":
+                    self.diagnostics.log(
+                        3,
+                        f"cache skip: target={target} source=browser",
+                    )
+                    return None
                 resolved = browser_resolved
                 findings = self._detect(resolved.observation, "browser", target)
             elif browser_resolved is not None and resolved is None:
+                if skip_cached and browser_resolved.cache.lookup == "hit":
+                    self.diagnostics.log(
+                        3,
+                        f"cache skip: target={target} source=browser",
+                    )
+                    return None
                 resolved = browser_resolved
             if (
                 browser_resolved is not None
@@ -330,7 +389,7 @@ def scan_target(
     provider_names: list[str],
     browser_session: AsyncBrowserPool | None = None,
     providers: list[Provider] | None = None,
-) -> ScanResult:
+) -> ScanResult | None:
     return asyncio.run(
         ScanRunner(
             args,

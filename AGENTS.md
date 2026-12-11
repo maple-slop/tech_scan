@@ -28,6 +28,7 @@ echo 'https://example.com' | CHROMIUM_PATH=/usr/bin/chromium uv run -m tech_scan
 echo 'https://example.com' | uv run -m tech_scan scan --mode auto --verbosity 1
 echo 'https://example.com' | uv run -m tech_scan scan --cache only
 echo 'https://example.com' | uv run -m tech_scan scan --cache refresh
+uv run -m tech_scan scan --skip-cached < domains.txt
 echo 'https://example.com' | uv run -m tech_scan scan --mode browser --concurrency 4 --timeout 10
 echo 'https://example.com' | uv run -m tech_scan scan --sanity-timeout 0.5
 echo 'https://example.com' | uv run -m tech_scan scan --proxy http://127.0.0.1:8080 --ca-bundle ~/.mitmproxy/mitmproxy-ca-cert.pem
@@ -54,6 +55,7 @@ Cache policies:
 - `--cache refresh`: skip cache lookup, run sanity/fetch, and rewrite/drop according to cache policy.
 - `--cache only`: no-network mode. It performs detection only from existing cached fetch observations, reports a clean cache-miss error for uncached inputs, and must not run sanity checks, requests fetching, browser fetching, or cache writes.
 - `--cache off`: disable cache lookup and cache writes; always perform live scan work.
+- `--skip-cached`: orthogonal flag on `scan`. Whenever a target hits the cache under the active `--cache` policy, skip observation deserialization, provider detection, and stdout output (logging `cache skip` at `--verbosity 3`). Useful for resuming an interrupted `scan` over a target list.
 
 Cached `auto` scans must not create new network observations. If cached requests data triggers browser fallback, use cached browser data when present; if browser cache is missing, keep the cached requests result and add a non-scoring `browser_fallback_skipped` observation. Use `--cache refresh` or `--cache off` to perform live fetch work and fill or bypass missing cache entries.
 
