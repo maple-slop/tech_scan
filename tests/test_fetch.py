@@ -304,8 +304,12 @@ class FetchTests(unittest.TestCase):
             def get(self, url, **kwargs):
                 return response
 
-        with patch("tech_scan.fetchers.requests.requests.Session", return_value=FakeSession()):
-            fetched = fetch_requests("https://example.com", "https://example.com", 5, None)
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=FakeSession()
+        ):
+            fetched = fetch_requests(
+                "https://example.com", "https://example.com", 5, None
+            )
 
         self.assertEqual(fetched.status, 200)
         self.assertIsNone(fetched.error)

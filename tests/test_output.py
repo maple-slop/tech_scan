@@ -540,11 +540,17 @@ class OutputTests(unittest.TestCase):
                             self.assertEqual(main(args), 0)
 
                 self.assertEqual(stdout.getvalue(), "")
-                self.assertIn("warning: skipping invalid target 'https://a['", stderr.getvalue())
+                self.assertIn(
+                    "warning: skipping invalid target 'https://a['", stderr.getvalue()
+                )
                 self.assertIn("scheme is required", stderr.getvalue())
-                self.assertIn("warning: skipping invalid target 'http://..'", stderr.getvalue())
+                self.assertIn(
+                    "warning: skipping invalid target 'http://..'", stderr.getvalue()
+                )
 
-    def test_main_skips_invalid_utf8_and_invalid_targets_while_scanning_valid_ones(self):
+    def test_main_skips_invalid_utf8_and_invalid_targets_while_scanning_valid_ones(
+        self,
+    ):
         with TemporaryDirectory() as tmpdir:
             db = Path(tmpdir) / "results.db"
             fetch = FetchResult(
@@ -592,7 +598,9 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0]["url"], "https://example.com")
         self.assertIn("warning: skipping invalid UTF-8 input line", stderr.getvalue())
-        self.assertIn("warning: skipping invalid target 'https://a['", stderr.getvalue())
+        self.assertIn(
+            "warning: skipping invalid target 'https://a['", stderr.getvalue()
+        )
 
     def test_main_human_output_separates_entries_with_blank_line(self):
         with TemporaryDirectory() as tmpdir:
