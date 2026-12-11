@@ -948,6 +948,209 @@ class FetchTests(unittest.TestCase):
 
         self.assertEqual(result.error, "cannot launch browser")
 
+    def test_async_browser_pool_uses_native_user_agent_without_navigation_extra_headers(self):
+        async def run():
+            ext_pw = AsyncFakePlaywright()
+            raw_pw = AsyncFakePlaywright()
+            with install_fake_async_playwright(ext_pw):
+                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=True) as pool:
+                    await pool.fetch("example.com", "https://example.com", 5)
+            with install_fake_async_playwright(raw_pw):
+                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=False) as pool:
+                    await pool.fetch("example.com", "https://example.com", 5)
+            return ext_pw, raw_pw
+
+        ext_pw, raw_pw = asyncio.run(run())
+        ext_kwargs = ext_pw.chromium.persistent_launch_args[0][1]
+        raw_kwargs = raw_pw.chromium.browser.contexts[0][1]
+
+        for kwargs in (ext_kwargs, raw_kwargs):
+            self.assertIn("Chrome/", kwargs["user_agent"])
+            self.assertEqual(kwargs["locale"], "en-US")
+            extra_headers = kwargs["extra_http_headers"]
+            self.assertEqual(list(extra_headers.keys()), ["Accept-Language"])
+            for forbidden in (
+                "Sec-Fetch-Dest",
+                "Sec-Fetch-Mode",
+                "Sec-Fetch-Site",
+                "Sec-Fetch-User",
+                "Upgrade-Insecure-Requests",
+                "Accept",
+            ):
+                self.assertNotIn(forbidden, extra_headers)
+
+    def test_async_browser_cdp_blocks_server_side_cross_host_redirect(self):
+        class FakeCDPSession:
+            def __init__(self):
+                self.handlers = {}
+                self.sent = []
+                self.detached = False
+
+            def on(self, event, handler):
+                self.handlers.setdefault(event, []).append(handler)
+
+            async def send(self, method, params=None):
+                self.sent.append((method, params))
+                if method == "Page.getFrameTree":
+                    return {"frameTree": {"frame": {"id": "main-frame"}}}
+                return {}
+
+            async def detach(self):
+                self.detached = True
+
+        class RedirectCDPContext(AsyncFakeContext):
+            def __init__(self, browser, cdp):
+                super().__init__(browser)
+                self.cdp = cdp
+
+            async def new_cdp_session(self, page):
+                return self.cdp
+
+            async def new_page(self):
+                cdp = self.cdp
+
+                class CrossHost302Page(AsyncFakePage):
+                    async def goto(self, url, **kwargs):
+                        # First hop: same-host 302 -> allowed
+                        for handler in cdp.handlers.get("Fetch.requestPaused", []):
+                            handler(
+                                {
+                                    "requestId": "req-1",
+                                    "frameId": "main-frame",
+                                    "request": {"url": url},
+                                    "responseStatusCode": 302,
+                                    "responseHeaders": [{"name": "Location", "value": "/sso"}],
+                                }
+                            )
+                        await asyncio.sleep(0)
+                        # Second hop: cross-host 302 -> blocked
+                        for handler in cdp.handlers.get("Fetch.requestPaused", []):
+                            handler(
+                                {
+                                    "requestId": "req-2",
+                                    "frameId": "main-frame",
+                                    "request": {"url": "https://example.com/sso"},
+                                    "responseStatusCode": 302,
+                                    "responseHeaders": [
+                                        {"name": "Location", "value": "https://idp.example.net/sso"}
+                                    ],
+                                }
+                            )
+                        await asyncio.sleep(0)
+                        raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+
+                page = CrossHost302Page()
+                self.pages.append(page)
+                return page
+
+        cdp = FakeCDPSession()
+
+        class RedirectCDPBrowser(AsyncFakeBrowser):
+            async def new_context(self, **kwargs):
+                context = RedirectCDPContext(self, cdp)
+                self.contexts.append((context, kwargs))
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium.browser = RedirectCDPBrowser()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=False) as pool:
+                    return await pool.fetch("example.com", "https://example.com", 5)
+
+        result = asyncio.run(run())
+
+        self.assertIsNone(result.status)
+        self.assertEqual(result.error, "blocked cross-host redirect to https://idp.example.net/sso")
+        self.assertTrue(cdp.detached)
+        self.assertIn(("Fetch.continueResponse", {"requestId": "req-1"}), cdp.sent)
+        self.assertIn(
+            ("Fetch.failRequest", {"requestId": "req-2", "errorReason": "BlockedByClient"}),
+            cdp.sent,
+        )
+
+    def test_async_browser_preserves_same_host_response_on_chrome_error_after_js_redirect(self):
+        class ChromeErrorPage(AsyncFakePage):
+            async def goto(self, url, **kwargs):
+                self.url = "chrome-error://chromewebdata/"
+                response = AsyncFakeBrowserResponse(
+                    "https://example.com/",
+                    "document",
+                    status=401,
+                    headers={"server": "Tomcat", "content-type": "text/html"},
+                    body=b"<html><body>Unauthorized</body></html>",
+                )
+                for handler in self.handlers.get("response", []):
+                    handler(response)
+                return response
+
+            async def content(self):
+                return "<html><body>chrome-error-page-should-not-be-used</body></html>"
+
+        class ChromeErrorContext(AsyncFakeContext):
+            async def new_page(self):
+                page = ChromeErrorPage()
+                self.pages.append(page)
+                return page
+
+        class ChromeErrorBrowser(AsyncFakeBrowser):
+            async def new_context(self, **kwargs):
+                context = ChromeErrorContext(self)
+                self.contexts.append((context, kwargs))
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium.browser = ChromeErrorBrowser()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=False) as pool:
+                    return await pool.fetch("example.com", "https://example.com", 5)
+
+        result = asyncio.run(run())
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.status, 401)
+        self.assertEqual(result.final_url, "https://example.com/")
+        self.assertEqual(result.body, "<html><body>Unauthorized</body></html>")
+        self.assertEqual(result.browser_globals, [])
+        self.assertEqual([resource.kind for resource in result.resources], ["document"])
+
+    def test_async_browser_blocks_unexpected_cross_host_final_url(self):
+        class CrossHostFinalPage(AsyncFakePage):
+            async def goto(self, url, **kwargs):
+                self.url = "https://other.example/login"
+                return AsyncFakeBrowserResponse(
+                    "https://other.example/login",
+                    "document",
+                    status=200,
+                    headers={"server": "nginx"},
+                    body=b"<html>third party</html>",
+                )
+
+        class CrossHostFinalContext(AsyncFakeContext):
+            async def new_page(self):
+                page = CrossHostFinalPage()
+                self.pages.append(page)
+                return page
+
+        class CrossHostFinalBrowser(AsyncFakeBrowser):
+            async def new_context(self, **kwargs):
+                context = CrossHostFinalContext(self)
+                self.contexts.append((context, kwargs))
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium.browser = CrossHostFinalBrowser()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(proxy=None, concurrency=1, enable_extension=False) as pool:
+                    return await pool.fetch("example.com", "https://example.com", 5)
+
+        result = asyncio.run(run())
+
+        self.assertIsNone(result.status)
+        self.assertEqual(result.error, "blocked cross-host redirect to https://other.example/login")
+
     def test_ubol_package_data_is_available(self):
         self.assertTrue(ubol_extension_path().endswith("tech_scan/fetchers/data/ubol"))
         self.assertEqual(browser_extension_identity(True), "extension:ubol:2026.628.2035")

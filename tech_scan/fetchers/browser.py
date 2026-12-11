@@ -34,6 +34,16 @@ def browser_extension_identity(enabled: bool) -> str:
     return f"extension:ubol:{UBOL_VERSION}" if enabled else "extension:none"
 
 
+def _browser_context_options() -> dict[str, object]:
+    return {
+        "user_agent": BROWSER_HEADERS["User-Agent"],
+        "locale": "en-US",
+        "extra_http_headers": {
+            "Accept-Language": BROWSER_HEADERS["Accept-Language"],
+        },
+    }
+
+
 def _browser_launch_args(
     proxy: str | None,
     ca_bundle: str | None,
@@ -144,7 +154,7 @@ class AsyncBrowserPool:
                         context = await self._playwright.chromium.launch_persistent_context(
                             profile_dir,
                             args=args,
-                            extra_http_headers=BROWSER_HEADERS,
+                            **_browser_context_options(),
                             **launch_args,
                         )
                         self._contexts.append(context)
@@ -171,7 +181,7 @@ class AsyncBrowserPool:
                 return None, False
             context = await self._context_queue.get()
             return context, False
-        context_args: dict[str, object] = {"extra_http_headers": BROWSER_HEADERS}
+        context_args: dict[str, object] = _browser_context_options()
         if self.ignore_https_errors:
             context_args["ignore_https_errors"] = True
         return await self._browser.new_context(**context_args), True

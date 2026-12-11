@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 import inspect
 from urllib.parse import urlparse
@@ -138,6 +139,100 @@ async def _async_resource_from_browser_response(
     )
 
 
+async def _install_cdp_redirect_guard(
+    context: object,
+    page: object,
+    start_url: str,
+    blocked_redirect: dict[str, str],
+    pending_tasks: set[asyncio.Task[object]],
+    diagnostics: Diagnostics | None = None,
+) -> object | None:
+    new_cdp_session = getattr(context, "new_cdp_session", None)
+    if not callable(new_cdp_session):
+        return None
+    cdp = await maybe_await(new_cdp_session(page))
+    frame_tree = await maybe_await(cdp.send("Page.getFrameTree"))
+    main_frame_id = frame_tree["frameTree"]["frame"]["id"]
+    await maybe_await(
+        cdp.send(
+            "Fetch.enable",
+            {
+                "patterns": [
+                    {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"},
+                    {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"},
+                ]
+            },
+        )
+    )
+
+    async def handle_paused(params: Mapping[str, object]) -> None:
+        req_id = str(params["requestId"])
+        request_info = params.get("request")
+        req_url = str(request_info.get("url", "")) if isinstance(request_info, Mapping) else ""
+        frame_id = params.get("frameId")
+        status = params.get("responseStatusCode")
+        is_main = frame_id == main_frame_id
+        try:
+            if status is None:
+                if is_main and _is_http_url(req_url) and not same_hostname(start_url, req_url):
+                    blocked_redirect["url"] = req_url
+                    if diagnostics:
+                        diagnostics.log(
+                            1,
+                            f"browser redirect blocked: {start_url} -> {req_url} (cross-host)",
+                        )
+                    await maybe_await(
+                        cdp.send(
+                            "Fetch.failRequest",
+                            {"requestId": req_id, "errorReason": "BlockedByClient"},
+                        )
+                    )
+                    return
+                await maybe_await(cdp.send("Fetch.continueRequest", {"requestId": req_id}))
+                return
+
+            if is_main and is_redirect_status(status):
+                raw_headers = params.get("responseHeaders")
+                location = None
+                if isinstance(raw_headers, list):
+                    for header in raw_headers:
+                        if (
+                            isinstance(header, Mapping)
+                            and str(header.get("name", "")).lower() == "location"
+                        ):
+                            location = str(header.get("value", ""))
+                            break
+                next_url = redirect_target(req_url, location) if location else None
+                if next_url and not same_hostname(start_url, next_url):
+                    blocked_redirect["url"] = next_url
+                    if diagnostics:
+                        diagnostics.log(
+                            1,
+                            f"browser redirect blocked: {req_url} -> {next_url} (cross-host)",
+                        )
+                    await maybe_await(
+                        cdp.send(
+                            "Fetch.failRequest",
+                            {"requestId": req_id, "errorReason": "BlockedByClient"},
+                        )
+                    )
+                    return
+                if next_url and diagnostics:
+                    diagnostics.log(1, f"browser redirect: {req_url} -> {next_url}")
+            await maybe_await(cdp.send("Fetch.continueResponse", {"requestId": req_id}))
+        except Exception:
+            # Session or page may already be closing after timeout/cancel.
+            return
+
+    def on_request_paused(params: Mapping[str, object]) -> None:
+        task = asyncio.create_task(handle_paused(params))
+        pending_tasks.add(task)
+        task.add_done_callback(pending_tasks.discard)
+
+    cdp.on("Fetch.requestPaused", on_request_paused)
+    return cdp
+
+
 async def capture_browser_page(
     context: object,
     target_input: str,
@@ -147,7 +242,9 @@ async def capture_browser_page(
     include_traceback: bool = False,
 ) -> FetchResult:
     blocked_redirect: dict[str, str] = {}
+    pending_tasks: set[asyncio.Task[object]] = set()
     page = None
+    cdp = None
     try:
         page = await context.new_page()
         observed_responses: list[object] = []
@@ -155,46 +252,95 @@ async def capture_browser_page(
         def record_response(response: object) -> None:
             observed_responses.append(response)
 
-        async def limit_main_frame_redirects(route: object, request: object) -> None:
-            request_url = request.url
-            is_navigation = await maybe_await(request.is_navigation_request())
-            if (
-                is_navigation
-                and request.frame == page.main_frame
-                and not same_hostname(url, request_url)
-            ):
-                blocked_redirect["url"] = request_url
-                if diagnostics:
-                    diagnostics.log(
-                        1,
-                        f"browser redirect blocked: {url} -> {request_url} "
-                        f"(cross-host)",
-                    )
-                await route.abort("blockedbyclient")
-                return
-            await route.continue_()
+        cdp = await _install_cdp_redirect_guard(
+            context,
+            page,
+            url,
+            blocked_redirect,
+            pending_tasks,
+            diagnostics,
+        )
+        if cdp is None:
+            async def limit_main_frame_redirects(route: object, request: object) -> None:
+                request_url = request.url
+                is_navigation = await maybe_await(request.is_navigation_request())
+                if (
+                    is_navigation
+                    and request.frame == page.main_frame
+                    and not same_hostname(url, request_url)
+                ):
+                    blocked_redirect["url"] = request_url
+                    if diagnostics:
+                        diagnostics.log(
+                            1,
+                            f"browser redirect blocked: {url} -> {request_url} "
+                            f"(cross-host)",
+                        )
+                    await route.abort("blockedbyclient")
+                    return
+                await route.continue_()
 
-        await page.route("**/*", limit_main_frame_redirects)
+            await page.route("**/*", limit_main_frame_redirects)
+
         page.on("response", record_response)
         response = await page.goto(url, wait_until="networkidle", timeout=timeout * 1000)
-        body = await page.content()
-        globals_result = await page.evaluate(
-            """() => Object.keys(window).filter((k) =>
-                /React|Preact|Vue|Angular|__NEXT|__NUXT|Svelte|jQuery|webpack|Alpine|Astro|htmx|Qwik|Polymer|__remixContext|Solid|_\\$HY|_\\$PROXY|Sfjs|_rails_loaded|Joomla|jcomments|Liferay|Mage|VarienForm|SitecoreUtilities|Umbraco|UC_|Webflow/i.test(k)
-            )"""
-        )
-        script_srcs = await page.evaluate(
-            """() => Array.from(document.scripts)
-                .map((script) => script.src)
-                .filter(Boolean)"""
-        )
+        headers: Mapping[object, object] = response.headers if response else {}
+        status = response.status if response else None
+        page_url = str(_value(page, "url", "") or "")
+        response_url = str(_value(response, "url", "") or "") if response is not None else ""
+        is_chrome_error = page_url.startswith("chrome-error://")
+
+        if is_chrome_error or (_is_http_url(page_url) and not same_hostname(url, page_url)):
+            if (
+                response is not None
+                and _is_http_url(response_url)
+                and same_hostname(url, response_url)
+            ):
+                final_url = response_url
+                body, _ = await _async_response_body(
+                    response,
+                    "document",
+                    normalize_headers(headers),
+                    diagnostics,
+                )
+                globals_result: list[str] = []
+                script_srcs: list[str] = []
+            else:
+                blocked_target = blocked_redirect.get("url") or page_url
+                return FetchResult(
+                    input=target_input,
+                    url=url,
+                    final_url=None,
+                    status=None,
+                    headers={},
+                    cookies={},
+                    body="",
+                    mode="browser",
+                    error=f"blocked cross-host redirect to {blocked_target}",
+                )
+        else:
+            final_url = page_url
+            body = await page.content()
+            globals_result = list(
+                await page.evaluate(
+                    """() => Object.keys(window).filter((k) =>
+                        /React|Preact|Vue|Angular|__NEXT|__NUXT|Svelte|jQuery|webpack|Alpine|Astro|htmx|Qwik|Polymer|__remixContext|Solid|_\\$HY|_\\$PROXY|Sfjs|_rails_loaded|Joomla|jcomments|Liferay|Mage|VarienForm|SitecoreUtilities|Umbraco|UC_|Webflow/i.test(k)
+                    )"""
+                )
+                or []
+            )
+            script_srcs = list(
+                await page.evaluate(
+                    """() => Array.from(document.scripts)
+                        .map((script) => script.src)
+                        .filter(Boolean)"""
+                )
+                or []
+            )
         cookies = {
             cookie["name"]: cookie.get("value", "")
             for cookie in await context.cookies()
         }
-        headers: Mapping[object, object] = response.headers if response else {}
-        status = response.status if response else None
-        final_url = page.url
         document = make_resource(
             resource_id="document:0",
             kind="document",
@@ -242,8 +388,8 @@ async def capture_browser_page(
             cookies=document.cookies,
             body=document.body,
             mode="browser",
-            browser_globals=list(globals_result or []),
-            script_srcs=list(script_srcs or []),
+            browser_globals=globals_result,
+            script_srcs=script_srcs,
             resources=resources_list,
             primary_resource_id=document.id,
         )
@@ -272,5 +418,14 @@ async def capture_browser_page(
             error=error_text,
         )
     finally:
+        for task in list(pending_tasks):
+            task.cancel()
+        if pending_tasks:
+            await asyncio.gather(*list(pending_tasks), return_exceptions=True)
+        if cdp is not None and hasattr(cdp, "detach"):
+            try:
+                await maybe_await(cdp.detach())
+            except Exception:
+                pass
         if page is not None and hasattr(page, "close"):
             await maybe_await(page.close())
