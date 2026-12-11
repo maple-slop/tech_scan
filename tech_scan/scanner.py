@@ -7,6 +7,7 @@ import threading
 import time
 from typing import Any, Awaitable, Callable
 
+from .cache import CacheRecord
 from .diagnostics import Diagnostics
 from .fetchers.auto import (
     browser_fallback_reason,
@@ -198,6 +199,36 @@ class ScanRunner:
             fetch_mode=resolved.fetch_mode,
             providers=list(self.provider_names),
             cache=resolved.cache,
+            observations=observations,
+            technologies=[TechnologyResult.from_finding(finding) for finding in merged],
+            error=fetch.error,
+        )
+
+    def scan_cached_record(
+        self,
+        target: str,
+        source: str,
+        record: CacheRecord,
+    ) -> ScanResult:
+        fetch = record.observation
+        findings = self._detect(fetch, source, target) if not fetch.error else []
+        merged = merge_findings(findings)
+        observations = collect_header_observations(fetch, merged)
+        return ScanResult(
+            input=target,
+            url=fetch.url,
+            final_url=fetch.final_url,
+            status=fetch.status,
+            scan_mode="cache-dump",
+            fetch_mode=source,
+            providers=list(self.provider_names),
+            cache=CacheInfo(
+                policy="dump",
+                lookup="hit",
+                write="not_attempted",
+                created_at=record.created_at,
+                updated_at=record.updated_at,
+            ),
             observations=observations,
             technologies=[TechnologyResult.from_finding(finding) for finding in merged],
             error=fetch.error,

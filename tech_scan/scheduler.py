@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import queue
+import sys
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .cache import CacheStore
 from .fetchers.browser import AsyncBrowserPool
 from .models import ScanResult
 from .providers import build_providers
-from .scanner import scan_input, scan_input_async
+from .scanner import ScanRunner, run_blocking_direct, scan_input, scan_input_async
 
 
 SchedulerResult = ScanResult | Mapping[str, Any]
@@ -244,4 +247,41 @@ async def run_browser_or_auto(
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             return 130
+    return 0
+
+
+def run_cache_dump(
+    args: argparse.Namespace,
+    providers_requested: list[str],
+    provider_names: list[str],
+    print_result: ResultPrinter,
+) -> int:
+    if not args.db.exists():
+        return 0
+    mode = getattr(args, "mode", "all")
+    source_filter = None if mode == "all" else mode
+    with CacheStore(args.db) as store:
+        entries = store.iter_records(source=source_filter, ttl=args.cache_ttl)
+    if not entries:
+        return 0
+    providers = build_providers(providers_requested)
+    runner = ScanRunner(
+        args,
+        providers_requested,
+        provider_names,
+        run_blocking=run_blocking_direct,
+        providers=providers,
+    )
+    try:
+        for entry in entries:
+            result = runner.scan_cached_record(entry.target, entry.source, entry.record)
+            _print_ready(args, result, print_result)
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        return 0
+    except KeyboardInterrupt:
+        _log_interrupted(args)
+        return 130
     return 0

@@ -28,6 +28,15 @@ class CacheRecord:
     updated_at: int
 
 
+@dataclass(frozen=True)
+class CachedEntry:
+    target: str
+    source: str
+    proxy: str | None
+    identity: str
+    record: CacheRecord
+
+
 LOCAL_CLIENT_ERROR_MARKERS = [
     "playwright is not installed",
     "browser executable",
@@ -289,3 +298,51 @@ class CacheStore:
         record = self.get(target, source, proxy, 0, identity)
         assert record is not None
         return record
+
+    def iter_records(
+        self,
+        *,
+        source: str | None = None,
+        ttl: int = 0,
+    ) -> list[CachedEntry]:
+        clauses = ["profile_version = ?"]
+        params: list[Any] = [FETCH_PROFILE_VERSION]
+        if source is not None:
+            clauses.append("source = ?")
+            params.append(source)
+        if ttl > 0:
+            clauses.append("updated_at >= ?")
+            params.append(int(time.time()) - ttl)
+        query = (
+            "SELECT target, source, proxy, identity, observation_json, created_at, updated_at "
+            "FROM fetch_records "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY updated_at DESC, target ASC, source ASC"
+        )
+        rows = self.conn.execute(query, params).fetchall()
+        entries: list[CachedEntry] = []
+        for (
+            row_target,
+            row_source,
+            row_proxy,
+            row_identity,
+            observation_json,
+            created_at,
+            updated_at,
+        ) in rows:
+            observation = _observation_from_json(
+                json.loads(observation_json),
+                str(row_target),
+                int(created_at),
+                int(updated_at),
+            )
+            entries.append(
+                CachedEntry(
+                    target=str(row_target),
+                    source=str(row_source),
+                    proxy=None if row_proxy is None else str(row_proxy),
+                    identity=str(row_identity or ""),
+                    record=CacheRecord(observation, int(created_at), int(updated_at)),
+                )
+            )
+        return entries

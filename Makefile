@@ -44,4 +44,4 @@ help:
 
 smoke-browser:
 	UV_CACHE_DIR=$(UV_CACHE_DIR) CHROMIUM_PATH=/usr/bin/chromium \
-		$(UV) run -m tech_scan --mode browser --output jsonl --refresh
+		$(UV) run -m tech_scan scan --mode browser --output jsonl --cache refresh

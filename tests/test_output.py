@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from tech_scan.cache import CacheStore
 from tech_scan.cli import main, parse_args, resolve_provider_names
 from tech_scan.models import Evidence, FetchResult, ScanResult
 from tech_scan.output import (
@@ -130,23 +131,23 @@ class OutputTests(unittest.TestCase):
             },
             clear=True,
         ):
-            self.assertEqual(str(parse_args([]).ca_bundle), "/tmp/requests-ca.pem")
+            self.assertEqual(str(parse_args(["scan"]).ca_bundle), "/tmp/requests-ca.pem")
 
         with patch.dict(
             "os.environ",
             {"CURL_CA_BUNDLE": "/tmp/curl-ca.pem", "SSL_CERT_FILE": "/tmp/ssl-ca.pem"},
             clear=True,
         ):
-            self.assertEqual(str(parse_args([]).ca_bundle), "/tmp/curl-ca.pem")
+            self.assertEqual(str(parse_args(["scan"]).ca_bundle), "/tmp/curl-ca.pem")
 
         with patch.dict("os.environ", {"SSL_CERT_FILE": "/tmp/ssl-ca.pem"}, clear=True):
-            self.assertEqual(str(parse_args([]).ca_bundle), "/tmp/ssl-ca.pem")
+            self.assertEqual(str(parse_args(["scan"]).ca_bundle), "/tmp/ssl-ca.pem")
 
     def test_main_rejects_conflicting_tls_options(self):
         with TemporaryDirectory() as tmpdir:
             ca_bundle = Path(tmpdir) / "ca.pem"
             ca_bundle.write_text("ca", encoding="utf-8")
-            args = ["--ca-bundle", str(ca_bundle), "--insecure"]
+            args = ["scan", "--ca-bundle", str(ca_bundle), "--insecure"]
 
             stderr = io.StringIO()
             with patch("sys.stdin", io.StringIO("")):
@@ -157,7 +158,7 @@ class OutputTests(unittest.TestCase):
 
     def test_main_rejects_missing_ca_bundle(self):
         with TemporaryDirectory() as tmpdir:
-            args = ["--ca-bundle", str(Path(tmpdir) / "missing.pem")]
+            args = ["scan", "--ca-bundle", str(Path(tmpdir) / "missing.pem")]
 
             stderr = io.StringIO()
             with patch("sys.stdin", io.StringIO("")):
@@ -176,15 +177,15 @@ class OutputTests(unittest.TestCase):
         stderr = io.StringIO()
         with patch("sys.stderr", stderr):
             with self.assertRaises(SystemExit) as raised:
-                parse_args(["--wappalyzergo-cmd", "unused"])
+                parse_args(["scan", "--wappalyzergo-cmd", "unused"])
 
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("unrecognized arguments: --wappalyzergo-cmd", stderr.getvalue())
 
     def test_wappalyzer_json_provider_flags_are_removed(self):
         for args in [
-            ["--provider", "wappalyzer_json"],
-            ["--wappalyzer-data", "fingerprints_data.json"],
+            ["scan", "--provider", "wappalyzer_json"],
+            ["scan", "--wappalyzer-data", "fingerprints_data.json"],
         ]:
             with self.subTest(args=args):
                 stderr = io.StringIO()
@@ -195,41 +196,128 @@ class OutputTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code, 2)
 
     def test_no_browser_extension_flag(self):
-        self.assertTrue(parse_args([]).no_browser_extension is False)
-        self.assertTrue(parse_args(["--no-browser-extension"]).no_browser_extension)
+        self.assertTrue(parse_args(["scan"]).no_browser_extension is False)
+        self.assertTrue(parse_args(["scan", "--no-browser-extension"]).no_browser_extension)
 
     def test_verbosity_flag(self):
-        self.assertEqual(parse_args([]).verbosity, 0)
+        self.assertEqual(parse_args(["scan"]).verbosity, 0)
         for level in range(4):
-            self.assertEqual(parse_args(["--verbosity", str(level)]).verbosity, level)
+            self.assertEqual(parse_args(["scan", "--verbosity", str(level)]).verbosity, level)
         with redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
-                parse_args(["--verbosity", "4"])
+                parse_args(["scan", "--verbosity", "4"])
 
     def test_sanity_timeout_flag(self):
-        self.assertEqual(parse_args([]).sanity_timeout, 1.0)
-        self.assertEqual(parse_args(["--sanity-timeout", "0.25"]).sanity_timeout, 0.25)
+        self.assertEqual(parse_args(["scan"]).sanity_timeout, 1.0)
+        self.assertEqual(parse_args(["scan", "--sanity-timeout", "0.25"]).sanity_timeout, 0.25)
 
     def test_default_timeout_is_ten_seconds(self):
-        self.assertEqual(parse_args([]).timeout, 10)
-        self.assertEqual(parse_args(["--timeout", "2.5"]).timeout, 2.5)
+        self.assertEqual(parse_args(["scan"]).timeout, 10)
+        self.assertEqual(parse_args(["scan", "--timeout", "2.5"]).timeout, 2.5)
 
     def test_null_mode_is_rejected_and_cache_only_is_accepted(self):
         with redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
-                parse_args(["--mode", "null"])
-        self.assertEqual(parse_args(["--cache", "only"]).cache, "only")
+                parse_args(["scan", "--mode", "null"])
+        self.assertEqual(parse_args(["scan", "--cache", "only"]).cache, "only")
 
     def test_cache_policy_flag(self):
-        self.assertEqual(parse_args([]).cache, "use")
+        self.assertEqual(parse_args(["scan"]).cache, "use")
         for policy in ["use", "refresh", "only", "off"]:
-            self.assertEqual(parse_args(["--cache", policy]).cache, policy)
+            self.assertEqual(parse_args(["scan", "--cache", policy]).cache, policy)
         with redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
-                parse_args(["--cache", "invalid"])
+                parse_args(["scan", "--cache", "invalid"])
         with redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
-                parse_args(["--refresh"])
+                parse_args(["scan", "--refresh"])
+
+    def test_subcommand_is_required(self):
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as raised:
+                parse_args([])
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_cache_dump_enumerates_all_rows_without_reading_stdin(self):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            with CacheStore(db) as store:
+                store.set(
+                    "https://a.example",
+                    "requests",
+                    None,
+                    FetchResult(
+                        input="https://a.example",
+                        url="https://a.example",
+                        final_url="https://a.example/",
+                        status=200,
+                        headers={"server": "nginx"},
+                        cookies={},
+                        body="<html>a</html>",
+                        mode="requests",
+                    ),
+                    "default",
+                )
+                store.set(
+                    "https://b.example",
+                    "browser",
+                    "http://127.0.0.1:8080",
+                    FetchResult(
+                        input="https://b.example",
+                        url="https://b.example",
+                        final_url="https://b.example/",
+                        status=200,
+                        headers={"server": "Microsoft-IIS/10.0", "x-powered-by": "ASP.NET"},
+                        cookies={},
+                        body="<html>b</html>",
+                        mode="browser",
+                    ),
+                    "insecure|extension:none",
+                )
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = main(
+                    ["cache", "dump", "--db", str(db), "--output", "jsonl", "--provider", "builtin"]
+                )
+
+            self.assertEqual(exit_code, 0)
+            records = [json.loads(line) for line in stdout.getvalue().splitlines()]
+            self.assertEqual(len(records), 2)
+            by_url = {record["url"]: record for record in records}
+            self.assertEqual(by_url["https://a.example"]["scan_mode"], "cache-dump")
+            self.assertEqual(by_url["https://a.example"]["fetch_mode"], "requests")
+            self.assertEqual(by_url["https://a.example"]["cache"]["policy"], "dump")
+            self.assertEqual(by_url["https://a.example"]["cache"]["lookup"], "hit")
+            self.assertEqual(
+                [tech["name"] for tech in by_url["https://a.example"]["technologies"]],
+                ["nginx"],
+            )
+            self.assertEqual(by_url["https://b.example"]["fetch_mode"], "browser")
+            self.assertEqual(
+                {tech["name"] for tech in by_url["https://b.example"]["technologies"]},
+                {"ASP.NET", "Microsoft IIS"},
+            )
+
+            browser_stdout = io.StringIO()
+            with redirect_stdout(browser_stdout):
+                exit_code = main(
+                    ["cache", "dump", "--db", str(db), "--mode", "browser", "--output", "jsonl"]
+                )
+            self.assertEqual(exit_code, 0)
+            browser_records = [json.loads(line) for line in browser_stdout.getvalue().splitlines()]
+            self.assertEqual([record["url"] for record in browser_records], ["https://b.example"])
+
+    def test_cache_dump_missing_db_exits_cleanly_without_creating_db(self):
+        with TemporaryDirectory() as tmpdir:
+            missing_db = Path(tmpdir) / "missing.db"
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = main(["cache", "dump", "--db", str(missing_db), "--output", "jsonl"])
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertFalse(missing_db.exists())
 
     def test_main_jsonl_outputs_two_results_for_bare_domain(self):
         with TemporaryDirectory() as tmpdir:
@@ -257,6 +345,7 @@ class OutputTests(unittest.TestCase):
                 ),
             ]
             args = [
+                "scan",
                 "--db",
                 str(db),
                 "--mode",
@@ -292,6 +381,7 @@ class OutputTests(unittest.TestCase):
                 mode="requests",
             )
             args = [
+                "scan",
                 "--db",
                 str(db),
                 "--mode",
@@ -317,6 +407,7 @@ class OutputTests(unittest.TestCase):
     def test_main_validation_error_emits_not_applicable_cache_lookup(self):
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -339,6 +430,7 @@ class OutputTests(unittest.TestCase):
         with TemporaryDirectory() as tmpdir:
             db = Path(tmpdir) / "results.db"
             args = [
+                "scan",
                 "--db",
                 str(db),
                 "--mode",
@@ -397,6 +489,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -427,6 +520,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -483,6 +577,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -563,6 +658,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -615,6 +711,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -656,6 +753,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -727,6 +825,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -790,6 +889,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -860,6 +960,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -912,6 +1013,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -939,6 +1041,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -973,6 +1076,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -1004,6 +1108,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -1042,6 +1147,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -1078,6 +1184,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -1123,6 +1230,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",
@@ -1175,6 +1283,7 @@ class OutputTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmpdir:
             args = [
+                "scan",
                 "--db",
                 str(Path(tmpdir) / "results.db"),
                 "--mode",

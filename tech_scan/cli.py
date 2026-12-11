@@ -11,21 +11,10 @@ from .cli_config import ca_bundle_env_default
 from .diagnostics import Diagnostics
 from .models import ScanResult
 from .output import format_result
-from .scheduler import run_browser_or_auto, run_requests
+from .scheduler import run_browser_or_auto, run_cache_dump, run_requests
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Detect website technologies for domains read from stdin. "
-            "Defaults to human-readable output; use --output jsonl for one JSON object per scanned URL."
-        ),
-        epilog=(
-            "Examples: "
-            "printf 'example.com\\n' | tech-scan; "
-            "tech-scan --provider all < domains.txt"
-        ),
-    )
+def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--db",
         type=Path,
@@ -33,81 +22,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "SQLite response-cache path. Stores fetched observations, not provider results. "
             "Default: ${XDG_CACHE_HOME:-~/.cache}/tech_scan/results.db."
-        ),
-    )
-    parser.add_argument(
-        "--mode",
-        choices=["requests", "browser", "auto"],
-        default="auto",
-        help=(
-            "Fetch mode. requests uses a browser-like HTTP request; browser uses Playwright; "
-            "auto tries requests first and falls back to browser for sparse/blocked/JS-heavy pages. "
-            "Default: auto."
-        ),
-    )
-    parser.add_argument(
-        "--cache",
-        choices=["use", "refresh", "only", "off"],
-        default="use",
-        help=(
-            "Cache policy. use reads cache then writes fresh cacheable observations; "
-            "refresh skips lookup and rewrites; only performs no-network detection from cache; "
-            "off disables cache lookup and writes. Default: use."
-        ),
-    )
-    parser.add_argument(
-        "--proxy",
-        help=(
-            "Proxy URL for fetching, for example http://127.0.0.1:8080 or socks5://127.0.0.1:9050. "
-            "Proxy is part of the response-cache key."
-        ),
-    )
-    parser.add_argument(
-        "--ca-bundle",
-        type=Path,
-        default=ca_bundle_env_default(),
-        help=(
-            "CA bundle path for proxied/TLS fetching. Defaults from REQUESTS_CA_BUNDLE, "
-            "then CURL_CA_BUNDLE, then SSL_CERT_FILE. Requests mode uses this directly; "
-            "browser mode passes it to Chromium as best-effort environment."
-        ),
-    )
-    parser.add_argument(
-        "--insecure",
-        action="store_true",
-        help="Disable TLS certificate verification. Useful for intercepting proxies such as mitmproxy.",
-    )
-    parser.add_argument(
-        "--no-browser-extension",
-        action="store_true",
-        help="Disable the vendored uBlock Origin Lite extension in browser mode.",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=10,
-        help="Per-target fetch timeout in seconds. Default: 10.",
-    )
-    parser.add_argument(
-        "--sanity-timeout",
-        type=float,
-        default=1.0,
-        help="Per-IP/port TCP sanity-check timeout before fresh fetches. Default: 1.0.",
-    )
-    parser.add_argument(
-        "--concurrency",
-        type=int,
-        default=8,
-        help="Number of targets to scan concurrently. Default: 8.",
-    )
-    parser.add_argument(
-        "--cache-ttl",
-        type=int,
-        default=DEFAULT_CACHE_TTL,
-        help=(
-            "Seconds before a cached fetch observation expires. "
-            "Use 0 or a negative value to ignore TTL and always use existing cached rows. "
-            f"Default: {DEFAULT_CACHE_TTL} (7 days)."
         ),
     )
     parser.add_argument(
@@ -142,6 +56,143 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "all enables builtin and wappalyzergo. Default: builtin."
         ),
     )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Detect website technologies for bug bounty triage. "
+            "Use 'scan' to scan domains/URLs from stdin or 'cache dump' to inspect cached observations."
+        ),
+        epilog=(
+            "Examples: "
+            "printf 'example.com\\n' | tech-scan scan; "
+            "tech-scan scan --provider all < domains.txt; "
+            "tech-scan cache dump --output jsonl"
+        ),
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    scan_parser = subparsers.add_parser(
+        "scan",
+        help="Scan domains or URLs read from stdin.",
+        description=(
+            "Detect website technologies for domains read from stdin. "
+            "Defaults to human-readable output; use --output jsonl for one JSON object per scanned URL."
+        ),
+    )
+    _add_common_args(scan_parser)
+    scan_parser.add_argument(
+        "--mode",
+        choices=["requests", "browser", "auto"],
+        default="auto",
+        help=(
+            "Fetch mode. requests uses a browser-like HTTP request; browser uses Playwright; "
+            "auto tries requests first and falls back to browser for sparse/blocked/JS-heavy pages. "
+            "Default: auto."
+        ),
+    )
+    scan_parser.add_argument(
+        "--cache",
+        choices=["use", "refresh", "only", "off"],
+        default="use",
+        help=(
+            "Cache policy. use reads cache then writes fresh cacheable observations; "
+            "refresh skips lookup and rewrites; only performs no-network detection from cache; "
+            "off disables cache lookup and writes. Default: use."
+        ),
+    )
+    scan_parser.add_argument(
+        "--proxy",
+        help=(
+            "Proxy URL for fetching, for example http://127.0.0.1:8080 or socks5://127.0.0.1:9050. "
+            "Proxy is part of the response-cache key."
+        ),
+    )
+    scan_parser.add_argument(
+        "--ca-bundle",
+        type=Path,
+        default=ca_bundle_env_default(),
+        help=(
+            "CA bundle path for proxied/TLS fetching. Defaults from REQUESTS_CA_BUNDLE, "
+            "then CURL_CA_BUNDLE, then SSL_CERT_FILE. Requests mode uses this directly; "
+            "browser mode passes it to Chromium as best-effort environment."
+        ),
+    )
+    scan_parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help="Disable TLS certificate verification. Useful for intercepting proxies such as mitmproxy.",
+    )
+    scan_parser.add_argument(
+        "--no-browser-extension",
+        action="store_true",
+        help="Disable the vendored uBlock Origin Lite extension in browser mode.",
+    )
+    scan_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=10,
+        help="Per-target fetch timeout in seconds. Default: 10.",
+    )
+    scan_parser.add_argument(
+        "--sanity-timeout",
+        type=float,
+        default=1.0,
+        help="Per-IP/port TCP sanity-check timeout before fresh fetches. Default: 1.0.",
+    )
+    scan_parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=8,
+        help="Number of targets to scan concurrently. Default: 8.",
+    )
+    scan_parser.add_argument(
+        "--cache-ttl",
+        type=int,
+        default=DEFAULT_CACHE_TTL,
+        help=(
+            "Seconds before a cached fetch observation expires. "
+            "Use 0 or a negative value to ignore TTL and always use existing cached rows. "
+            f"Default: {DEFAULT_CACHE_TTL} (7 days)."
+        ),
+    )
+
+    cache_parser = subparsers.add_parser(
+        "cache",
+        help="Inspect or manage cached fetch observations.",
+        description="Inspect or manage cached fetch observations in the SQLite cache.",
+    )
+    cache_subparsers = cache_parser.add_subparsers(dest="cache_command", required=True)
+
+    dump_parser = cache_subparsers.add_parser(
+        "dump",
+        help="Re-run detection over all cached fetch observations without reading stdin.",
+        description=(
+            "Enumerate all cached fetch observations for the current profile version "
+            "(ignoring proxy and TLS identity) and emit detection results."
+        ),
+    )
+    _add_common_args(dump_parser)
+    dump_parser.add_argument(
+        "--mode",
+        choices=["all", "requests", "browser"],
+        default="all",
+        help=(
+            "Filter cached rows by fetch source. all dumps both requests and browser rows. "
+            "Default: all."
+        ),
+    )
+    dump_parser.add_argument(
+        "--cache-ttl",
+        type=int,
+        default=0,
+        help=(
+            "Seconds before a cached fetch observation is excluded from the dump. "
+            "Use 0 or a negative value to ignore TTL and dump all rows. Default: 0."
+        ),
+    )
+
     return parser.parse_args(argv)
 
 
@@ -166,6 +217,19 @@ def main(argv: list[str] | None = None) -> int:
     provider_names = resolve_provider_names(
         providers_requested,
     )
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    printer = lambda result: print_result(result, args.output, color)
+
+    if args.command == "cache":
+        if args.cache_command == "dump":
+            return run_cache_dump(
+                args,
+                providers_requested,
+                provider_names,
+                printer,
+            )
+        return 2
+
     if args.concurrency < 1:
         print("error: --concurrency must be >= 1", file=sys.stderr)
         return 2
@@ -179,8 +243,6 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     targets = [line.strip() for line in sys.stdin if line.strip()]
-    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
-    printer = lambda result: print_result(result, args.output, color)
     needs_async_browser_scheduler = args.mode in {"browser", "auto"} and args.cache != "only"
     if needs_async_browser_scheduler:
         try:

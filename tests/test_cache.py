@@ -342,8 +342,9 @@ class CacheTests(unittest.TestCase):
         from tech_scan.cli import parse_args
 
         self.assertEqual(DEFAULT_CACHE_TTL, 7 * 24 * 60 * 60)
-        self.assertEqual(parse_args([]).cache_ttl, 7 * 24 * 60 * 60)
-        self.assertEqual(parse_args(["--cache-ttl", "0"]).cache_ttl, 0)
+        self.assertEqual(parse_args(["scan"]).cache_ttl, 7 * 24 * 60 * 60)
+        self.assertEqual(parse_args(["scan", "--cache-ttl", "0"]).cache_ttl, 0)
+        self.assertEqual(parse_args(["cache", "dump"]).cache_ttl, 0)
 
         with TemporaryDirectory() as tmpdir:
             with CacheStore(Path(tmpdir) / "results.db") as cache:
@@ -356,6 +357,36 @@ class CacheTests(unittest.TestCase):
 
                 self.assertIsNotNone(cache.get("https://example.com", "requests", None, 0))
                 self.assertIsNotNone(cache.get("https://example.com", "requests", None, -1))
+
+    def test_iter_records_enumerates_all_proxies_and_identities_with_optional_filters(self):
+        with TemporaryDirectory() as tmpdir:
+            with CacheStore(Path(tmpdir) / "results.db") as cache:
+                cache.set("https://a.example", "requests", None, make_fetch("requests"), "default")
+                cache.set(
+                    "https://b.example",
+                    "browser",
+                    "http://proxy:8080",
+                    make_fetch("browser"),
+                    "insecure|extension:none",
+                )
+                cache.conn.execute(
+                    "UPDATE fetch_records SET updated_at = ? WHERE target = ?",
+                    (int(time.time()) - 500, "https://a.example"),
+                )
+                cache.conn.commit()
+
+                all_entries = cache.iter_records()
+                self.assertEqual(len(all_entries), 2)
+                self.assertEqual(
+                    {(entry.target, entry.source) for entry in all_entries},
+                    {("https://a.example", "requests"), ("https://b.example", "browser")},
+                )
+
+                browser_only = cache.iter_records(source="browser")
+                self.assertEqual([(entry.target, entry.source) for entry in browser_only], [("https://b.example", "browser")])
+
+                fresh_only = cache.iter_records(ttl=60)
+                self.assertEqual([(entry.target, entry.source) for entry in fresh_only], [("https://b.example", "browser")])
 
     def test_provider_set_does_not_affect_cache_lookup(self):
         with TemporaryDirectory() as tmpdir:

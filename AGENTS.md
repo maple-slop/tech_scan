@@ -22,17 +22,19 @@ When performing actions avoid finding workaround to the sandbox, just ask for pe
 Common commands:
 
 ```bash
-echo 'https://example.com' | uv run -m tech_scan
-echo 'https://example.com' | uv run -m tech_scan --mode requests --output jsonl
-echo 'https://example.com' | CHROMIUM_PATH=/usr/bin/chromium uv run -m tech_scan --mode browser
-echo 'https://example.com' | uv run -m tech_scan --mode auto --verbosity 1
-echo 'https://example.com' | uv run -m tech_scan --cache only
-echo 'https://example.com' | uv run -m tech_scan --cache refresh
-echo 'https://example.com' | uv run -m tech_scan --mode browser --concurrency 4 --timeout 10
-echo 'https://example.com' | uv run -m tech_scan --sanity-timeout 0.5
-echo 'https://example.com' | uv run -m tech_scan --proxy http://127.0.0.1:8080 --ca-bundle ~/.mitmproxy/mitmproxy-ca-cert.pem
-echo 'https://example.com' | uv run -m tech_scan --proxy socks5h://127.0.0.1:1080 --insecure
-uv run -m tech_scan --provider wappalyzergo < domains.txt
+echo 'https://example.com' | uv run -m tech_scan scan
+echo 'https://example.com' | uv run -m tech_scan scan --mode requests --output jsonl
+echo 'https://example.com' | CHROMIUM_PATH=/usr/bin/chromium uv run -m tech_scan scan --mode browser
+echo 'https://example.com' | uv run -m tech_scan scan --mode auto --verbosity 1
+echo 'https://example.com' | uv run -m tech_scan scan --cache only
+echo 'https://example.com' | uv run -m tech_scan scan --cache refresh
+echo 'https://example.com' | uv run -m tech_scan scan --mode browser --concurrency 4 --timeout 10
+echo 'https://example.com' | uv run -m tech_scan scan --sanity-timeout 0.5
+echo 'https://example.com' | uv run -m tech_scan scan --proxy http://127.0.0.1:8080 --ca-bundle ~/.mitmproxy/mitmproxy-ca-cert.pem
+echo 'https://example.com' | uv run -m tech_scan scan --proxy socks5h://127.0.0.1:1080 --insecure
+uv run -m tech_scan scan --provider wappalyzergo < domains.txt
+uv run -m tech_scan cache dump --output jsonl
+uv run -m tech_scan cache dump --provider all --mode requests
 ```
 
 Fetch modes:
