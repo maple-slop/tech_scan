@@ -15,7 +15,7 @@ Do not expand into analytics, payment, auth, or ads unless the user explicitly a
 
 This is early-stage software. Prefer clean internal design over backward compatibility by default, including breaking Python import compatibility, cache schema compatibility, or CLI behavior when it materially simplifies the project. When doing so, explicitly tell the user what compatibility is being broken and why.
 
-When performing actions avoid finding workaround to the sandbox, just ask for permission instead. Never override `UV_CACHE_DIR` (for example pointing it to `/tmp`) to work around sandbox cache-directory restrictions; use the default `uv` cache and ask for permission to run outside the sandbox when needed.
+When performing actions avoid finding workaround to the sandbox, just ask for permission instead. Never override `UV_CACHE_DIR` (for example pointing it to `/tmp`) to work around sandbox cache-directory restrictions; use the default `uv` cache and ask for permission to run outside the sandbox when needed. For commands expected to modify protected repository/tool state (such as `git` writes or `uv` operations that touch the cache/environment), request running outside the sandbox on the first attempt rather than trying inside the sandbox first.
 
 ## CLI Behavior
 
