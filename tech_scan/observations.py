@@ -54,17 +54,18 @@ def collect_header_observations(
     fetch: FetchResult,
     findings: Iterable[Finding],
 ) -> list[Observation]:
-    evidence = {
-        item
+    header_evidence = {
+        item.detail
         for finding in findings
         for item in finding.evidence
+        if item.source == "header"
     }
     observations: list[Observation] = []
     for name, value in fetch.headers.items():
         if not value or not _is_observed_header(name):
             continue
         display_name = header_display_name(name)
-        if f"{display_name}: {value}" in evidence:
+        if f"{display_name}: {value}" in header_evidence:
             continue
         observations.append(Observation(kind="header", name=display_name, value=value))
     return observations

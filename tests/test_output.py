@@ -10,10 +10,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tech_scan.cli import main, parse_args, resolve_provider_names
-from tech_scan.models import FetchResult, ScanResult
+from tech_scan.models import Evidence, FetchResult, ScanResult
 from tech_scan.output import (
     confidence_color,
     evidence_color,
+    format_evidence,
     format_human,
     format_jsonl,
     origin_display_url,
@@ -44,7 +45,7 @@ RESULT_JSON = {
             "dimension": "cdn_waf_server",
             "provider": "builtin",
             "confidence": 90,
-            "evidence": ["server header"],
+            "evidence": [{"source": "header", "detail": "Server: Apache"}],
         }
     ],
     "error": None,
@@ -93,7 +94,7 @@ class OutputTests(unittest.TestCase):
         self.assertIn("dimension=cdn_waf_server", output)
         self.assertIn("provider=builtin", output)
         self.assertIn("confidence=90", output)
-        self.assertIn("evidence: server header", output)
+        self.assertIn("evidence: header: Server: Apache", output)
 
     def test_human_format_color_can_be_enabled(self):
         output = format_human(RESULT, color=True)
@@ -1222,11 +1223,17 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(confidence_color(20), "dim")
 
     def test_evidence_color_varies_by_strength(self):
-        self.assertEqual(evidence_color("server header"), "green")
-        self.assertEqual(evidence_color("react script/html marker"), "yellow")
-        self.assertEqual(evidence_color("php url suffix"), "dim")
+        self.assertEqual(evidence_color(Evidence(source="header", detail="Server: nginx")), "green")
+        self.assertEqual(evidence_color(Evidence(source="body", detail="web forms state field")), "green")
+        self.assertEqual(evidence_color(Evidence(source="body", detail="react html marker")), "yellow")
+        self.assertEqual(
+            evidence_color(Evidence(source="script_body", detail="script body", url="https://example.com/app.js")),
+            "yellow",
+        )
+        self.assertEqual(evidence_color(Evidence(source="url", detail="https://example.com/index.php")), "dim")
+        self.assertEqual(evidence_color(Evidence(source="implied", detail="Express")), "dim")
 
-    def test_human_evidence_lines_use_strength_colors(self):
+    def test_human_evidence_lines_use_strength_colors_and_show_source_and_url(self):
         result = RESULT.to_json()
         result["technologies"] = [
             {
@@ -1234,14 +1241,30 @@ class OutputTests(unittest.TestCase):
                 "dimension": "backend_framework",
                 "provider": "builtin",
                 "confidence": 70,
-                "evidence": ["php url suffix", "php header"],
+                "evidence": [
+                    {"source": "url", "detail": "https://example.com/index.php"},
+                    {"source": "header", "detail": "X-Powered-By: PHP/8.2"},
+                    {
+                        "source": "script_body",
+                        "detail": "script body",
+                        "url": "https://example.com/app.js",
+                    },
+                ],
             }
         ]
 
         output = format_human(result, color=True)
 
-        self.assertIn("\033[2mphp url suffix\033[0m", output)
-        self.assertIn("\033[32mphp header\033[0m", output)
+        self.assertIn("\033[2murl: https://example.com/index.php\033[0m", output)
+        self.assertIn("\033[32mheader: X-Powered-By: PHP/8.2\033[0m", output)
+        self.assertIn(
+            "\033[33mscript_body: script body (https://example.com/app.js)\033[0m",
+            output,
+        )
+        self.assertEqual(
+            format_evidence({"source": "body", "detail": "html"}),
+            "body: html",
+        )
 
 
 if __name__ == "__main__":

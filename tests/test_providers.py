@@ -4,7 +4,7 @@ import subprocess
 import io
 from contextlib import redirect_stderr
 
-from tech_scan.models import FetchResult, ResourceObservation
+from tech_scan.models import Evidence, FetchResult, ResourceObservation
 from tech_scan.providers import (
     BuiltinProvider,
     WappalyzerGoProvider,
@@ -192,7 +192,7 @@ class ProviderRegexCompileTests(unittest.TestCase):
         self.assertEqual(regex.search_calls, 0)
 
 
-def make_fetch_with_resources(body="", resources=None, url="https://example.com"):
+def make_fetch_with_resources(body="", resources=None, url="https://example.com", globals_=None):
     document = ResourceObservation(
         id="document:0",
         kind="document",
@@ -213,6 +213,7 @@ def make_fetch_with_resources(body="", resources=None, url="https://example.com"
         cookies={},
         body=body,
         mode="requests",
+        browser_globals=globals_ or [],
         script_srcs=[resource.url for resource in all_resources if resource.kind == "script"],
         resources=all_resources,
         primary_resource_id=document.id,
@@ -425,7 +426,11 @@ class ProviderTests(unittest.TestCase):
 
         self.assertIn("React", by_name)
         self.assertIn(
-            "script body: https://example.com/static/app.js",
+            Evidence(
+                source="script_body",
+                detail="script body",
+                url="https://example.com/static/app.js",
+            ),
             by_name["React"].evidence,
         )
 
@@ -444,7 +449,10 @@ class ProviderTests(unittest.TestCase):
 
         self.assertIn("Next.js", by_name)
         self.assertIn(
-            "script url: https://example.com/_next/static/chunks/main.js",
+            Evidence(
+                source="script_url",
+                detail="https://example.com/_next/static/chunks/main.js",
+            ),
             by_name["Next.js"].evidence,
         )
 
@@ -481,7 +489,11 @@ class ProviderTests(unittest.TestCase):
 
         self.assertIn("Yii", by_name)
         self.assertIn(
-            "script body: https://example.com/assets/yii.activeform.js",
+            Evidence(
+                source="script_body",
+                detail="script body",
+                url="https://example.com/assets/yii.activeform.js",
+            ),
             by_name["Yii"].evidence,
         )
 
@@ -509,7 +521,7 @@ class ProviderTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 by_name = {finding.name: finding for finding in BuiltinProvider().detect(make_fetch(headers=headers))}
                 self.assertIn(expected, by_name)
-                self.assertIn(evidence, by_name[expected].evidence)
+                self.assertIn(Evidence(source="header", detail=evidence), by_name[expected].evidence)
 
     def test_builtin_detects_wappalyzer_informed_backend_signatures(self):
         cases = [
@@ -737,20 +749,29 @@ class ProviderTests(unittest.TestCase):
         )
         laravel = next(finding for finding in detected if finding.name == "Laravel")
 
-        self.assertNotIn("eyJpdiI6InNlY3JldCJ9", "\n".join(laravel.evidence))
+        self.assertNotIn(
+            "eyJpdiI6InNlY3JldCJ9",
+            "\n".join(item.detail for item in laravel.evidence),
+        )
 
     def test_merge_findings_combines_duplicate_provider_evidence(self):
         fetch = make_fetch(headers={"Server": "nginx"})
         finding = BuiltinProvider().detect(fetch)[0]
         duplicate = BuiltinProvider().detect(fetch)[0]
         duplicate.provider = "other"
-        duplicate.evidence = ["other evidence"]
+        duplicate.evidence = [Evidence(source="body", detail="other evidence")]
 
         merged = merge_findings([finding, duplicate])
 
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0].provider, "builtin,other")
-        self.assertEqual(set(merged[0].evidence), {"Server: nginx", "other evidence"})
+        self.assertEqual(
+            set(merged[0].evidence),
+            {
+                Evidence(source="header", detail="Server: nginx"),
+                Evidence(source="body", detail="other evidence"),
+            },
+        )
 
     def test_wappalyzergo_provider_uses_vendored_fingerprints(self):
         data = load_vendored_fingerprints()
@@ -919,8 +940,8 @@ class ProviderTests(unittest.TestCase):
         by_name = {finding.name: finding for finding in detected}
 
         self.assertIn("Hybrid", by_name)
-        self.assertIn("wappalyzer header: server", by_name["Hybrid"].evidence)
-        self.assertIn("wappalyzer html", by_name["Hybrid"].evidence)
+        self.assertIn(Evidence(source="header", detail="Server: hybrid"), by_name["Hybrid"].evidence)
+        self.assertIn(Evidence(source="body", detail="html"), by_name["Hybrid"].evidence)
 
     def test_wappalyzergo_script_src_gates_js_body_matching(self):
         provider = WappalyzerGoProvider(
@@ -951,8 +972,13 @@ class ProviderTests(unittest.TestCase):
 
         self.assertIn("Script Gated", by_name)
         self.assertEqual(by_name["Script Gated"].confidence, 10)
-        self.assertIn("wappalyzer scriptSrc", by_name["Script Gated"].evidence)
-        self.assertNotIn("wappalyzer js", by_name["Script Gated"].evidence)
+        self.assertIn(
+            Evidence(source="script_url", detail="https://example.com/target.js"),
+            by_name["Script Gated"].evidence,
+        )
+        self.assertFalse(
+            any(item.source == "script_body" for item in by_name["Script Gated"].evidence)
+        )
 
     def test_wappalyzergo_script_src_allows_matching_script_body(self):
         provider = WappalyzerGoProvider(
@@ -979,7 +1005,10 @@ class ProviderTests(unittest.TestCase):
 
         self.assertIn("Script Gated", by_name)
         self.assertEqual(by_name["Script Gated"].confidence, 90)
-        self.assertIn("wappalyzer js", by_name["Script Gated"].evidence)
+        self.assertIn(
+            Evidence(source="script_body", detail="js", url="https://example.com/target.js"),
+            by_name["Script Gated"].evidence,
+        )
 
     def test_wappalyzergo_script_src_candidates_require_actual_match(self):
         apps = {
@@ -1091,7 +1120,7 @@ class ProviderTests(unittest.TestCase):
 
         self.assertIn("Svelte", by_name)
         self.assertEqual(by_name["Svelte"].confidence, 88)
-        self.assertIn("wappalyzer dom: [class*='svelte-']", by_name["Svelte"].evidence)
+        self.assertIn(Evidence(source="dom", detail="[class*='svelte-']"), by_name["Svelte"].evidence)
 
     def test_wappalyzergo_dom_text_matches_selected_node_text(self):
         provider = WappalyzerGoProvider(
@@ -1260,8 +1289,8 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("Microsoft IIS", detected_names)
         self.assertNotIn("ASP.NET Core", detected_names)
         by_name = {finding.name: finding for finding in detected}
-        self.assertIn("Server: Microsoft-IIS/10.0", by_name["Microsoft IIS"].evidence)
-        self.assertIn("X-Powered-By: ASP.NET", by_name["ASP.NET"].evidence)
+        self.assertIn(Evidence(source="header", detail="Server: Microsoft-IIS/10.0"), by_name["Microsoft IIS"].evidence)
+        self.assertIn(Evidence(source="header", detail="X-Powered-By: ASP.NET"), by_name["ASP.NET"].evidence)
 
     def test_aspnet_core_detects_kestrel_and_core_cookie(self):
         detected = BuiltinProvider().detect(
@@ -1273,8 +1302,8 @@ class ProviderTests(unittest.TestCase):
         by_name = {finding.name: finding for finding in detected}
 
         self.assertIn("ASP.NET Core", by_name)
-        self.assertIn("Server: Kestrel", by_name["ASP.NET Core"].evidence)
-        self.assertIn("cookie: .AspNetCore.Session", by_name["ASP.NET Core"].evidence)
+        self.assertIn(Evidence(source="header", detail="Server: Kestrel"), by_name["ASP.NET Core"].evidence)
+        self.assertIn(Evidence(source="cookie", detail=".AspNetCore.Session"), by_name["ASP.NET Core"].evidence)
 
     def test_laravel_cookie_and_csrf_markers(self):
         fetch = make_fetch(
@@ -1291,10 +1320,10 @@ class ProviderTests(unittest.TestCase):
 
         self.assertIn("PHP", by_name)
         self.assertIn("Laravel", by_name)
-        self.assertIn("laravel encrypted cookie", by_name["Laravel"].evidence)
+        self.assertIn(Evidence(source="cookie", detail="laravel encrypted cookie"), by_name["Laravel"].evidence)
         self.assertNotIn(
             "eyJpdiI6ImFhYSIsInZhbHVlIjoiYmJiIn0=",
-            "\n".join(by_name["Laravel"].evidence),
+            "\n".join(item.detail for item in by_name["Laravel"].evidence),
         )
 
     def test_generic_csrf_token_meta_does_not_identify_laravel_or_rails(self):
@@ -1339,14 +1368,14 @@ class ProviderTests(unittest.TestCase):
         by_name = {finding.name: finding for finding in detected}
 
         self.assertIn("Ruby on Rails", by_name)
-        self.assertIn("rails csrf param meta", by_name["Ruby on Rails"].evidence)
-        self.assertIn("rails asset pipeline script", by_name["Ruby on Rails"].evidence)
+        self.assertIn(Evidence(source="body", detail="rails csrf param meta"), by_name["Ruby on Rails"].evidence)
+        self.assertIn(Evidence(source="body", detail="rails asset pipeline script"), by_name["Ruby on Rails"].evidence)
         self.assertIn(
-            "X-Powered-By: Phusion Passenger (mod_rails/mod_rack) 3.0.19",
+            Evidence(source="header", detail="X-Powered-By: Phusion Passenger (mod_rails/mod_rack) 3.0.19"),
             by_name["Ruby on Rails"].evidence,
         )
-        self.assertIn("cookie: _session_id", by_name["Ruby on Rails"].evidence)
-        self.assertIn("window global: _rails_loaded", by_name["Ruby on Rails"].evidence)
+        self.assertIn(Evidence(source="cookie", detail="_session_id"), by_name["Ruby on Rails"].evidence)
+        self.assertIn(Evidence(source="global", detail="_rails_loaded"), by_name["Ruby on Rails"].evidence)
 
     def test_phusion_passenger_header_detects_passenger_and_rails(self):
         detected = BuiltinProvider().detect(
@@ -1357,7 +1386,7 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("Phusion Passenger", by_name)
         self.assertIn("Ruby on Rails", by_name)
         self.assertIn(
-            "X-Powered-By: Phusion Passenger (mod_rails/mod_rack) 3.0.19",
+            Evidence(source="header", detail="X-Powered-By: Phusion Passenger (mod_rails/mod_rack) 3.0.19"),
             by_name["Phusion Passenger"].evidence,
         )
 
@@ -1379,7 +1408,10 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("Java Servlet", by_name)
         self.assertIn("JSP", by_name)
         self.assertNotIn("ASP.NET", by_name)
-        self.assertIn("same-host embedded url: https://example.com/admin/index.php", by_name["PHP"].evidence)
+        self.assertIn(
+            Evidence(source="embedded_url", detail="https://example.com/admin/index.php"),
+            by_name["PHP"].evidence,
+        )
 
     def test_java_ee_jsf_and_spring_markers(self):
         jsf = make_fetch(
@@ -1466,10 +1498,10 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("Stripe", by_name)
         self.assertEqual(by_name["Express"].confidence, 90)
         self.assertEqual(by_name["Node.js"].confidence, 70)
-        self.assertIn("wappalyzer header: x-powered-by", by_name["Express"].evidence)
-        self.assertIn("wappalyzer implied by: Express", by_name["Node.js"].evidence)
-        self.assertIn("wappalyzer scriptSrc", by_name["React"].evidence)
-        self.assertIn("wappalyzer meta: csrf-token", by_name["Laravel"].evidence)
+        self.assertIn(Evidence(source="header", detail="X-Powered-By: Express"), by_name["Express"].evidence)
+        self.assertIn(Evidence(source="implied", detail="Express"), by_name["Node.js"].evidence)
+        self.assertIn(Evidence(source="script_url", detail="/assets/react.min.js"), by_name["React"].evidence)
+        self.assertIn(Evidence(source="meta", detail="csrf-token"), by_name["Laravel"].evidence)
 
     def test_wappalyzergo_provider_uses_categories_data_names(self):
         provider = WappalyzerGoProvider(
@@ -1525,6 +1557,63 @@ class ProviderTests(unittest.TestCase):
 
         apache = next(finding for finding in merged if finding.name == "Apache")
         self.assertEqual(apache.provider, "builtin,wappalyzergo")
+        self.assertEqual(apache.evidence, [Evidence(source="header", detail="Server: Apache")])
+
+    def test_coldfusion_does_not_false_positive_on_external_cfm_url_in_script(self):
+        fetch = make_fetch_with_resources(
+            url="https://alert.logitech.com/",
+            body="<html><script src='/swfobject.js'></script></html>",
+            resources=[
+                script_resource(
+                    url="https://alert.logitech.com/swfobject.js",
+                    body="/* Reference: http://www.adobe.com/cfusion/knowledgebase/index.cfm?id=6a253b75 */",
+                )
+            ],
+        )
+
+        self.assertNotIn("Adobe ColdFusion", names(BuiltinProvider().detect(fetch)))
+
+        same_host_cfm = make_fetch(
+            url="https://example.com/",
+            body='<a href="/portal/index.cfm?id=1">Portal</a>',
+        )
+        by_name = {finding.name: finding for finding in BuiltinProvider().detect(same_host_cfm)}
+        self.assertIn("Adobe ColdFusion", by_name)
+        self.assertIn(
+            Evidence(source="embedded_url", detail="https://example.com/portal/index.cfm?id=1"),
+            by_name["Adobe ColdFusion"].evidence,
+        )
+
+    def test_wappalyzergo_distinguishes_browser_global_from_script_body_evidence(self):
+        provider = WappalyzerGoProvider(
+            {
+                "apps": {
+                    "DemoJS": {
+                        "cats": [12],
+                        "js": [r"DemoRuntime"],
+                    }
+                }
+            }
+        )
+        fetch = make_fetch_with_resources(
+            body="<html></html>",
+            globals_=["DemoRuntime"],
+            resources=[
+                script_resource(
+                    url="https://example.com/demo.js",
+                    body="window.DemoRuntime = {};",
+                )
+            ],
+        )
+
+        by_name = {finding.name: finding for finding in provider.detect(fetch)}
+
+        self.assertIn("DemoJS", by_name)
+        self.assertIn(Evidence(source="global", detail="DemoRuntime"), by_name["DemoJS"].evidence)
+        self.assertIn(
+            Evidence(source="script_body", detail="js", url="https://example.com/demo.js"),
+            by_name["DemoJS"].evidence,
+        )
 
 
 if __name__ == "__main__":

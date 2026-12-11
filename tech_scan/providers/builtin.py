@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tech_scan.models import DIM_BACKEND, DIM_FRONTEND, FetchResult, Finding
+from tech_scan.models import DIM_BACKEND, DIM_FRONTEND, Evidence, FetchResult, Finding
 
 from .base import Provider
 from .builtin_rules import IMPLIED_BACKENDS, IMPLIED_FRONTENDS, RULES
@@ -55,7 +55,7 @@ class BuiltinProvider(Provider):
                 dimension=DIM_BACKEND,
                 provider=self.name,
                 confidence=confidence,
-                evidence=[f"implied by: {source}"],
+                evidence=[Evidence(source="implied", detail=source)],
             )
 
     def _add_implied_frontends(
@@ -71,5 +71,5 @@ class BuiltinProvider(Provider):
                 dimension=DIM_FRONTEND,
                 provider=self.name,
                 confidence=confidence,
-                evidence=[f"implied by: {source}"],
+                evidence=[Evidence(source="implied", detail=source)],
             )

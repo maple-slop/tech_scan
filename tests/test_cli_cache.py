@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tech_scan.diagnostics import Diagnostics
-from tech_scan.models import FetchResult, Finding, ResourceObservation
+from tech_scan.models import Evidence, FetchResult, Finding, ResourceObservation
 from tech_scan.scanner import (
     ScanRunner,
     run_blocking_in_thread,
@@ -115,7 +115,7 @@ class CliCacheTests(unittest.TestCase):
                         dimension="backend_framework",
                         provider=self.name,
                         confidence=50,
-                        evidence=["fake"],
+                        evidence=[Evidence(source="body", detail="fake")],
                     )
                 ]
 
@@ -970,7 +970,10 @@ class CliCacheTests(unittest.TestCase):
             [{"kind": "header", "name": "X-Powered-By", "value": "SomethingCustom"}],
         )
         self.assertEqual(result["technologies"][0]["name"], "nginx")
-        self.assertIn("Server: nginx", result["technologies"][0]["evidence"])
+        self.assertIn(
+            {"source": "header", "detail": "Server: nginx"},
+            result["technologies"][0]["evidence"],
+        )
 
     def test_cache_only_miss_reports_clean_uncached_error(self):
         with TemporaryDirectory() as tmpdir:

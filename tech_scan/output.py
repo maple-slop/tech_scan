@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlparse
 
-from .models import ScanResult
+from .models import Evidence, ScanResult
 
 
 RESET = "\033[0m"
@@ -79,31 +79,43 @@ def confidence_color(confidence: object) -> str:
     return "dim"
 
 
+def _evidence_parts(evidence: object) -> tuple[str, str, str | None]:
+    if isinstance(evidence, Evidence):
+        return evidence.source, evidence.detail, evidence.url
+    if isinstance(evidence, Mapping):
+        source = str(evidence.get("source", ""))
+        detail = str(evidence.get("detail", ""))
+        raw_url = evidence.get("url")
+        url = None if raw_url is None else str(raw_url)
+        return source, detail, url
+    return "", str(evidence), None
+
+
+def format_evidence(evidence: object) -> str:
+    source, detail, url = _evidence_parts(evidence)
+    if not source:
+        return detail
+    if url is not None:
+        return f"{source}: {detail} ({url})"
+    return f"{source}: {detail}"
+
+
 def evidence_color(evidence: object) -> str:
-    text = str(evidence).lower()
-    strong_markers = [
-        "header",
-        "cookie",
-        "csrf",
-        "viewstate",
-        "state field",
-        "wappalyzer header",
-        "wappalyzer cookie",
-        "wappalyzer meta",
-        "wappalyzer script",
-    ]
-    weak_markers = [
-        "url suffix",
-        "implied",
-        "generic",
-        "no evidence",
-    ]
-    if any(marker in text for marker in strong_markers):
+    source, detail, _ = _evidence_parts(evidence)
+    source_lower = source.lower()
+    detail_lower = detail.lower()
+    if source_lower in {"header", "cookie", "meta", "script_url"}:
         return "green"
-    if any(marker in text for marker in weak_markers):
+    if source_lower == "body" and any(
+        marker in detail_lower for marker in ("csrf", "viewstate", "state field")
+    ):
+        return "green"
+    if source_lower in {"url", "embedded_url", "implied"}:
         return "dim"
-    if any(marker in text for marker in ["body", "html", "script", "meta", "global", "js", "marker"]):
+    if source_lower in {"body", "dom", "script_body", "global"}:
         return "yellow"
+    if "no evidence" in detail_lower:
+        return "dim"
     return "yellow"
 
 
@@ -171,7 +183,9 @@ def format_human(result: OutputResult, color: bool = True) -> str:
         evidence = tech.get("evidence") or []
         if evidence:
             for item in evidence:
-                lines.append(f"     evidence: {colorize(str(item), evidence_color(item), color)}")
+                lines.append(
+                    f"     evidence: {colorize(format_evidence(item), evidence_color(item), color)}"
+                )
         else:
             lines.append(f"     evidence: {colorize('none', evidence_color('no evidence'), color)}")
     return "\n".join(lines)

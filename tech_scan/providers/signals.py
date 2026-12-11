@@ -67,12 +67,11 @@ def _same_host_embedded_urls(fetch: FetchResult, url_attrs: list[str]) -> list[s
 @dataclass(slots=True)
 class DetectionSignals:
     body: str
-    body_with_scripts: str
     body_search: SearchText
-    body_with_scripts_search: SearchText
     headers: dict[str, str]
     cookies: dict[str, str]
     script_resources: list[ResourceObservation]
+    script_body_resources: list[tuple[ResourceObservation, SearchText]]
     text_resources: list[ResourceObservation]
     cookie_names: list[str]
     cookie_pairs: list[tuple[str, str]]
@@ -88,18 +87,25 @@ class DetectionSignals:
     @classmethod
     def from_fetch(cls, fetch: FetchResult) -> "DetectionSignals":
         body = fetch.body or ""
-        script_bodies = fetch.script_bodies
-        body_with_scripts = "\n".join([body, *script_bodies])
+        script_resources = fetch.script_resources
+        script_body_resources = [
+            (resource, SearchText(resource.body))
+            for resource in script_resources
+            if not resource.error
+            and (resource.status is None or 200 <= resource.status < 400)
+            and resource.body
+        ]
+        script_bodies = [resource.body for resource, _ in script_body_resources]
+        script_body_searches = [body_search for _, body_search in script_body_resources]
         parser = _parse_body(body)
         url_attrs = extract_url_attrs_from_parser(parser)
         signals = cls(
             body=body,
-            body_with_scripts=body_with_scripts,
             body_search=SearchText(body),
-            body_with_scripts_search=SearchText(body_with_scripts),
             headers={str(key).lower(): str(value) for key, value in fetch.headers.items()},
             cookies={str(key).lower(): str(value) for key, value in fetch.cookies.items()},
-            script_resources=fetch.script_resources,
+            script_resources=script_resources,
+            script_body_resources=script_body_resources,
             text_resources=[
                 resource
                 for resource in fetch.resources
@@ -111,7 +117,7 @@ class DetectionSignals:
             meta=extract_meta_from_parser(parser),
             script_srcs=fetch.script_srcs or extract_script_srcs_from_parser(parser),
             script_bodies=script_bodies,
-            script_body_searches=[SearchText(body) for body in script_bodies],
+            script_body_searches=script_body_searches,
             urls=[url for url in [fetch.url, fetch.final_url] if url],
             embedded_urls=_same_host_embedded_urls(fetch, url_attrs),
         )

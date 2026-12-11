@@ -1,6 +1,6 @@
 import unittest
 
-from tech_scan.models import CacheInfo, Observation, ScanResult, TechnologyResult
+from tech_scan.models import CacheInfo, Evidence, Observation, ScanResult, TechnologyResult
 
 
 class ModelResultTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class ModelResultTests(unittest.TestCase):
                     dimension="cdn_waf_server",
                     provider="builtin",
                     confidence=90,
-                    evidence=["Server: Apache"],
+                    evidence=[Evidence(source="header", detail="Server: Apache")],
                 ),
             ],
             error=None,
@@ -79,7 +79,10 @@ class ModelResultTests(unittest.TestCase):
             dimension="cdn_waf_server",
             provider="builtin",
             confidence=90,
-            evidence=["Server: nginx"],
+            evidence=[
+                Evidence(source="header", detail="Server: nginx"),
+                Evidence(source="script_body", detail="script body", url="https://example.com/app.js"),
+            ],
         )
 
         self.assertEqual(
@@ -93,6 +96,13 @@ class ModelResultTests(unittest.TestCase):
                 "dimension": "cdn_waf_server",
                 "provider": "builtin",
                 "confidence": 90,
-                "evidence": ["Server: nginx"],
+                "evidence": [
+                    {"source": "header", "detail": "Server: nginx"},
+                    {
+                        "source": "script_body",
+                        "detail": "script body",
+                        "url": "https://example.com/app.js",
+                    },
+                ],
             },
         )

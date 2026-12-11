@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from tech_scan.models import FetchResult, ResourceObservation
+from tech_scan.models import Evidence, FetchResult, ResourceObservation
 from tech_scan.observations import header_display_name
 
 from ..regex_compile import SearchablePattern, SearchText, compile_regex
@@ -13,7 +13,7 @@ from ..signals import DetectionSignals
 DetectionContext = DetectionSignals
 
 
-Detector = Callable[[FetchResult, DetectionContext], list[str]]
+Detector = Callable[[FetchResult, DetectionContext], list[Evidence]]
 
 
 @dataclass(frozen=True)
@@ -39,10 +39,10 @@ def header_detector(header: str, pattern: str) -> Detector:
     header_key = header.lower()
     display_name = header_display_name(header_key)
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         value = fetch.headers.get(header_key, "")
         if value and regex.search(value):
-            return [f"{display_name}: {value}"]
+            return [Evidence(source="header", detail=f"{display_name}: {value}")]
         return []
 
     return detect
@@ -52,11 +52,11 @@ def meta_detector(name: str, pattern: str, evidence: str | None = None) -> Detec
     regex = _compile(pattern)
     meta_key = name.lower()
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         values = context.meta.get(meta_key, [])
         if not any(regex.search(value) for value in values):
             return []
-        return [evidence or f"meta {meta_key}"]
+        return [Evidence(source="meta", detail=evidence or meta_key)]
 
     return detect
 
@@ -64,11 +64,11 @@ def meta_detector(name: str, pattern: str, evidence: str | None = None) -> Detec
 def cookie_name_detector(pattern: str) -> Detector:
     regex = _compile(pattern)
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
-        evidence = []
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
+        evidence: list[Evidence] = []
         for name in context.cookie_names:
             if regex.search(name) or regex.search(f"\n{name}\n"):
-                evidence.append(f"cookie: {name}")
+                evidence.append(Evidence(source="cookie", detail=name))
         return evidence
 
     return detect
@@ -77,23 +77,20 @@ def cookie_name_detector(pattern: str) -> Detector:
 def cookie_value_detector(pattern: str, evidence: str) -> Detector:
     regex = _compile(pattern)
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         cookie_pairs = "\n".join(
             f"{name}={value}" for name, value in context.cookie_pairs
         )
-        return [evidence] if regex.search(cookie_pairs) else []
+        return [Evidence(source="cookie", detail=evidence)] if regex.search(cookie_pairs) else []
 
     return detect
 
 
-def body_detector(pattern: str, evidence: str, include_scripts: bool = False) -> Detector:
+def body_detector(pattern: str, evidence: str) -> Detector:
     regex = _compile(pattern, literal_prefilter=True)
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
-        haystack = (
-            context.body_with_scripts_search if include_scripts else context.body_search
-        )
-        return [evidence] if _matches(regex, haystack) else []
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
+        return [Evidence(source="body", detail=evidence)] if _matches(regex, context.body_search) else []
 
     return detect
 
@@ -109,24 +106,22 @@ def _source_url(resource: ResourceObservation) -> str:
 def script_body_detector(pattern: str, evidence_label: str = "script body") -> Detector:
     regex = _compile(pattern, literal_prefilter=True)
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
-            f"{evidence_label}: {_source_url(resource)}"
-            for resource in context.script_resources
-            if _is_successful_resource(resource)
-            and resource.body
-            and _matches(regex, resource.body)
+            Evidence(source="script_body", detail=evidence_label, url=_source_url(resource))
+            for resource, body_search in context.script_body_resources
+            if _matches(regex, body_search)
         ]
 
     return detect
 
 
-def script_url_detector(pattern: str, evidence_label: str = "script url") -> Detector:
+def script_url_detector(pattern: str) -> Detector:
     regex = _compile(pattern, literal_prefilter=True)
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
-            f"{evidence_label}: {_source_url(resource)}"
+            Evidence(source="script_url", detail=_source_url(resource))
             for resource in context.script_resources
             if _is_successful_resource(resource)
             and _source_url(resource)
@@ -137,8 +132,8 @@ def script_url_detector(pattern: str, evidence_label: str = "script url") -> Det
 
 
 def any_detector(*detectors: Detector) -> Detector:
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
-        evidence: list[str] = []
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
+        evidence: list[Evidence] = []
         for detector in detectors:
             for item in detector(fetch, context):
                 if item not in evidence:
@@ -151,9 +146,9 @@ def any_detector(*detectors: Detector) -> Detector:
 def global_detector(pattern: str) -> Detector:
     regex = _compile(pattern, literal_prefilter=True)
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
-            f"window global: {name}"
+            Evidence(source="global", detail=name)
             for name in context.browser_globals
             if _matches(regex, name)
         ]
@@ -161,12 +156,12 @@ def global_detector(pattern: str) -> Detector:
     return detect
 
 
-def url_detector(pattern: str, prefix: str = "url") -> Detector:
+def url_detector(pattern: str) -> Detector:
     regex = _compile(pattern, literal_prefilter=True)
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
-            f"{prefix}: {url}"
+            Evidence(source="url", detail=url)
             for url in context.urls
             if _matches(regex, url)
         ]
@@ -177,9 +172,9 @@ def url_detector(pattern: str, prefix: str = "url") -> Detector:
 def embedded_url_detector(pattern: str) -> Detector:
     regex = _compile(pattern, literal_prefilter=True)
 
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[str]:
+    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
-            f"same-host embedded url: {url}"
+            Evidence(source="embedded_url", detail=url)
             for url in context.embedded_urls
             if _matches(regex, url)
         ]

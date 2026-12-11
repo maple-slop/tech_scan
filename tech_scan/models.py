@@ -129,13 +129,38 @@ class ResolvedObservation:
     network_used: bool
 
 
+@dataclass(frozen=True)
+class Evidence:
+    source: str
+    detail: str
+    url: str | None = None
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> "Evidence":
+        url = data.get("url")
+        return cls(
+            source=str(data["source"]),
+            detail=str(data["detail"]),
+            url=None if url is None else str(url),
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "source": self.source,
+            "detail": self.detail,
+        }
+        if self.url is not None:
+            payload["url"] = self.url
+        return payload
+
+
 @dataclass
 class Finding:
     name: str
     dimension: str
     provider: str
     confidence: int
-    evidence: list[str]
+    evidence: list[Evidence]
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -143,7 +168,7 @@ class Finding:
             "dimension": self.dimension,
             "provider": self.provider,
             "confidence": self.confidence,
-            "evidence": self.evidence,
+            "evidence": [item.to_json() for item in self.evidence],
         }
 
 
@@ -153,7 +178,7 @@ class TechnologyResult:
     dimension: str
     provider: str
     confidence: int
-    evidence: list[str]
+    evidence: list[Evidence]
 
     @classmethod
     def from_finding(cls, finding: Finding) -> "TechnologyResult":
@@ -172,7 +197,10 @@ class TechnologyResult:
             dimension=str(data["dimension"]),
             provider=str(data["provider"]),
             confidence=int(data["confidence"]),
-            evidence=[str(item) for item in data.get("evidence") or []],
+            evidence=[
+                item if isinstance(item, Evidence) else Evidence.from_json(item)
+                for item in data.get("evidence") or []
+            ],
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -181,7 +209,7 @@ class TechnologyResult:
             "dimension": self.dimension,
             "provider": self.provider,
             "confidence": self.confidence,
-            "evidence": list(self.evidence),
+            "evidence": [item.to_json() for item in self.evidence],
         }
 
 

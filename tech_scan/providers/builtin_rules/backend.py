@@ -99,7 +99,9 @@ RULES = [
     )),
     Rule("Adobe ColdFusion", DIM_BACKEND, 85, cookie_name_detector(r"(CFID|CFTOKEN)")),
     Rule("Adobe ColdFusion", DIM_BACKEND, 80, any_detector(
-        body_detector(r"\.cfm(?:[?\"']|$)|/cfajax/", "coldfusion marker", True),
+        body_detector(r"/cfajax/", "cfajax marker"),
         script_url_detector(r"/cfajax/"),
     )),
+    Rule("Adobe ColdFusion", DIM_BACKEND, 70, url_detector(r"\.cfm(?:[/?#]|$)")),
+    Rule("Adobe ColdFusion", DIM_BACKEND, 60, embedded_url_detector(r"\.cfm(?:[/?#]|$)")),
 ]

@@ -11,10 +11,12 @@ from tech_scan.models import (
     DIM_CDN_WAF_SERVER,
     DIM_CMS,
     DIM_FRONTEND,
+    Evidence,
     FetchResult,
     Finding,
     ResourceObservation,
 )
+from tech_scan.observations import header_display_name
 
 from .base import Provider
 from .regex_compile import SearchablePattern, SearchText, compile_regex
@@ -436,34 +438,36 @@ class _WappalyzerFingerprintProvider(Provider):
         signals: DetectionSignals,
         context: _DetectionMatchContext,
     ) -> Finding | None:
-        evidence: list[str] = []
+        evidence: list[Evidence] = []
         confidence = 0
-        confidence = max(confidence, self._match_keyed_patterns(
-            app.headers, signals.headers, "wappalyzer header", evidence
+        confidence = max(confidence, self._match_header_patterns(
+            app.headers, signals.headers, evidence
         ))
         confidence = max(confidence, self._match_keyed_patterns(
-            app.cookies, signals.cookies, "wappalyzer cookie", evidence
+            app.cookies, signals.cookies, "cookie", evidence
         ))
         confidence = max(confidence, self._match_text_patterns(
-            app.html, [signals.body_search], "wappalyzer html", evidence
+            app.html, [signals.body_search], Evidence(source="body", detail="html"), evidence
         ))
         script_src_match = context.script_src.get(app.name)
         if script_src_match is not None:
             confidence = max(confidence, script_src_match.confidence)
-            if "wappalyzer scriptSrc" not in evidence:
-                evidence.append("wappalyzer scriptSrc")
+            for matched_url in script_src_match.urls:
+                item = Evidence(source="script_url", detail=matched_url)
+                if item not in evidence:
+                    evidence.append(item)
         confidence = max(confidence, self._match_keyed_patterns(
-            app.meta, signals.meta, "wappalyzer meta", evidence
+            app.meta, signals.meta, "meta", evidence
         ))
-        confidence = max(confidence, self._match_text_patterns(
-            app.js,
-            [
-                *signals.browser_globals,
-                *self._script_bodies_gated_by_script_src(app, signals, context),
-            ],
-            "wappalyzer js",
-            evidence,
-        ))
+        if app.js:
+            confidence = max(confidence, self._match_global_patterns(
+                app.js, signals.browser_globals, evidence
+            ))
+            confidence = max(confidence, self._match_script_body_patterns(
+                app.js,
+                self._script_body_resources_gated_by_script_src(app, signals, context),
+                evidence,
+            ))
         confidence = max(confidence, self._match_dom_patterns(
             app.dom, signals, evidence
         ))
@@ -479,20 +483,20 @@ class _WappalyzerFingerprintProvider(Provider):
             evidence=evidence,
         )
 
-    def _script_bodies_gated_by_script_src(
+    def _script_body_resources_gated_by_script_src(
         self,
         app: _CompiledApp,
         signals: DetectionSignals,
         context: _DetectionMatchContext,
-    ) -> list[SearchText]:
+    ) -> list[tuple[ResourceObservation, SearchText]]:
         if not app.js:
             return []
         if not app.script_src:
-            return signals.script_body_searches
+            return signals.script_body_resources
         match = context.script_src.get(app.name)
         if match is None:
             return []
-        return match.bodies
+        return list(zip(match.resources, match.bodies))
 
     def _dimension_for_app(self, app_name: str, app: dict[str, object]) -> str | None:
         categories = app.get("cats") or app.get("categories") or []
@@ -515,12 +519,33 @@ class _WappalyzerFingerprintProvider(Provider):
                 return WAPPALYZER_DIMENSION_MAP.get(str(category_data.get("name", "")).lower())
         return WAPPALYZER_DIMENSION_MAP.get(str(category).lower())
 
+    def _match_header_patterns(
+        self,
+        patterns_by_key: list[_CompiledKeyedPatterns],
+        values: dict[str, str],
+        evidence: list[Evidence],
+    ) -> int:
+        confidence = 0
+        for keyed in patterns_by_key:
+            if keyed.key not in values:
+                continue
+            raw_value = str(values[keyed.key])
+            for pattern in keyed.patterns:
+                if pattern.matches(raw_value):
+                    confidence = max(confidence, pattern.confidence)
+                    display_name = header_display_name(keyed.key)
+                    detail = f"{display_name}: {raw_value}" if raw_value else display_name
+                    evidence_item = Evidence(source="header", detail=detail)
+                    if evidence_item not in evidence:
+                        evidence.append(evidence_item)
+        return confidence
+
     def _match_keyed_patterns(
         self,
         patterns_by_key: list[_CompiledKeyedPatterns],
         values: dict[str, object],
-        evidence_prefix: str,
-        evidence: list[str],
+        source: str,
+        evidence: list[Evidence],
     ) -> int:
         confidence = 0
         for keyed in patterns_by_key:
@@ -530,7 +555,7 @@ class _WappalyzerFingerprintProvider(Provider):
             for pattern in keyed.patterns:
                 if any(pattern.matches(str(haystack)) for haystack in haystacks):
                     confidence = max(confidence, pattern.confidence)
-                    evidence_item = f"{evidence_prefix}: {keyed.raw_key}"
+                    evidence_item = Evidence(source=source, detail=keyed.raw_key)
                     if evidence_item not in evidence:
                         evidence.append(evidence_item)
         return confidence
@@ -539,8 +564,8 @@ class _WappalyzerFingerprintProvider(Provider):
         self,
         patterns: list[_CompiledPattern],
         haystacks: list[str | SearchText],
-        evidence_item: str,
-        evidence: list[str],
+        evidence_item: Evidence,
+        evidence: list[Evidence],
     ) -> int:
         confidence = 0
         search_haystacks = [
@@ -550,8 +575,50 @@ class _WappalyzerFingerprintProvider(Provider):
         for pattern in patterns:
             if any(pattern.matches(haystack) for haystack in search_haystacks):
                 confidence = max(confidence, pattern.confidence)
-                if evidence_item and evidence_item not in evidence:
+                if evidence_item not in evidence:
                     evidence.append(evidence_item)
+        return confidence
+
+    def _match_global_patterns(
+        self,
+        patterns: list[_CompiledPattern],
+        browser_globals: list[str],
+        evidence: list[Evidence],
+    ) -> int:
+        if not browser_globals:
+            return 0
+        confidence = 0
+        for global_name in browser_globals:
+            search_text = SearchText(global_name)
+            for pattern in patterns:
+                if pattern.matches(search_text):
+                    confidence = max(confidence, pattern.confidence)
+                    evidence_item = Evidence(source="global", detail=global_name)
+                    if evidence_item not in evidence:
+                        evidence.append(evidence_item)
+        return confidence
+
+    def _match_script_body_patterns(
+        self,
+        patterns: list[_CompiledPattern],
+        script_body_resources: list[tuple[ResourceObservation, SearchText]],
+        evidence: list[Evidence],
+    ) -> int:
+        if not script_body_resources:
+            return 0
+        confidence = 0
+        for resource, body_search in script_body_resources:
+            for pattern in patterns:
+                if pattern.matches(body_search):
+                    confidence = max(confidence, pattern.confidence)
+                    source_url = resource.final_url or resource.url
+                    evidence_item = Evidence(
+                        source="script_body",
+                        detail="js",
+                        url=source_url or None,
+                    )
+                    if evidence_item not in evidence:
+                        evidence.append(evidence_item)
         return confidence
 
     def _match_raw_text_patterns(
@@ -573,7 +640,7 @@ class _WappalyzerFingerprintProvider(Provider):
         self,
         rules: list[_CompiledDomRule],
         signals: DetectionSignals,
-        evidence: list[str],
+        evidence: list[Evidence],
     ) -> int:
         dom_parser = signals.dom_parser
         if dom_parser is None:
@@ -611,7 +678,7 @@ class _WappalyzerFingerprintProvider(Provider):
 
             if selector_confidence:
                 confidence = max(confidence, selector_confidence)
-                evidence_item = f"wappalyzer dom: {rule.selector}"
+                evidence_item = Evidence(source="dom", detail=rule.selector)
                 if evidence_item not in evidence:
                     evidence.append(evidence_item)
         return confidence
@@ -648,6 +715,6 @@ class _WappalyzerFingerprintProvider(Provider):
                 dimension=implied_app.dimension,
                 provider=self.name,
                 confidence=implied_pattern.confidence,
-                evidence=[f"wappalyzer implied by: {app_name}"],
+                evidence=[Evidence(source="implied", detail=app_name)],
             )
             self._add_implied(implied, matched, seen)
