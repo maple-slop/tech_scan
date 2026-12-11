@@ -12,6 +12,7 @@ from .models import FetchObservation, ResourceObservation
 
 
 FETCH_PROFILE_VERSION = "v8"
+DEFAULT_CACHE_TTL = 7 * 24 * 60 * 60
 
 
 @dataclass(frozen=True)
@@ -230,7 +231,7 @@ class CacheStore:
         if not row:
             return None
         observation_json, created_at, updated_at = row
-        if ttl >= 0 and int(time.time()) - int(updated_at) > ttl:
+        if ttl > 0 and int(time.time()) - int(updated_at) > ttl:
             return None
         observation = _observation_from_json(
             json.loads(observation_json),
@@ -285,6 +286,6 @@ class CacheStore:
             ),
         )
         self.conn.commit()
-        record = self.get(target, source, proxy, -1, identity)
+        record = self.get(target, source, proxy, 0, identity)
         assert record is not None
         return record

@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from .cache import default_db_path
+from .cache import DEFAULT_CACHE_TTL, default_db_path
 from .cli_config import ca_bundle_env_default
 from .diagnostics import Diagnostics
 from .models import ScanResult
@@ -103,10 +103,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--cache-ttl",
         type=int,
-        default=86400,
+        default=DEFAULT_CACHE_TTL,
         help=(
             "Seconds before a cached fetch observation expires. "
-            "Use a negative value to never expire cached rows. Default: 86400."
+            "Use 0 or a negative value to ignore TTL and always use existing cached rows. "
+            f"Default: {DEFAULT_CACHE_TTL} (7 days)."
         ),
     )
     parser.add_argument(

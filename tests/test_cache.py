@@ -337,6 +337,26 @@ class CacheTests(unittest.TestCase):
 
                 self.assertIsNone(cache.get("https://example.com", "requests", None, 1))
 
+    def test_ttl_zero_or_negative_ignores_expiry_and_default_is_one_week(self):
+        from tech_scan.cache import DEFAULT_CACHE_TTL
+        from tech_scan.cli import parse_args
+
+        self.assertEqual(DEFAULT_CACHE_TTL, 7 * 24 * 60 * 60)
+        self.assertEqual(parse_args([]).cache_ttl, 7 * 24 * 60 * 60)
+        self.assertEqual(parse_args(["--cache-ttl", "0"]).cache_ttl, 0)
+
+        with TemporaryDirectory() as tmpdir:
+            with CacheStore(Path(tmpdir) / "results.db") as cache:
+                cache.set("https://example.com", "requests", None, make_fetch())
+                cache.conn.execute(
+                    "UPDATE fetch_records SET updated_at = ?",
+                    (int(time.time()) - 365 * 24 * 60 * 60,),
+                )
+                cache.conn.commit()
+
+                self.assertIsNotNone(cache.get("https://example.com", "requests", None, 0))
+                self.assertIsNotNone(cache.get("https://example.com", "requests", None, -1))
+
     def test_provider_set_does_not_affect_cache_lookup(self):
         with TemporaryDirectory() as tmpdir:
             with CacheStore(Path(tmpdir) / "results.db") as cache:
