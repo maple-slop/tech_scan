@@ -64,6 +64,47 @@ def _same_host_embedded_urls(fetch: FetchResult, url_attrs: list[str]) -> list[s
     return urls
 
 
+def _resolved_script_urls(
+    fetch: FetchResult,
+    script_resources: list[ResourceObservation],
+    script_srcs: list[str],
+) -> list[str]:
+    base_url = fetch.final_url or fetch.url or ""
+    failed_urls: set[str] = set()
+    seen_urls: set[str] = set()
+    urls: list[str] = []
+
+    for resource in script_resources:
+        is_ok = not resource.error and (resource.status is None or 200 <= resource.status < 400)
+        if not is_ok:
+            if resource.url:
+                failed_urls.add(resource.url)
+            if resource.final_url:
+                failed_urls.add(resource.final_url)
+            continue
+        source_url = resource.final_url or resource.url
+        if resource.url:
+            seen_urls.add(resource.url)
+        if resource.final_url:
+            seen_urls.add(resource.final_url)
+        if source_url and source_url not in urls:
+            urls.append(source_url)
+
+    for src in script_srcs:
+        if not src or src.startswith(("data:", "javascript:")):
+            continue
+        resolved = urljoin(base_url, src) if base_url else src
+        if src in failed_urls or resolved in failed_urls:
+            continue
+        if src in seen_urls or resolved in seen_urls:
+            continue
+        seen_urls.add(src)
+        seen_urls.add(resolved)
+        urls.append(resolved)
+
+    return urls
+
+
 @dataclass(slots=True)
 class DetectionSignals:
     body: str
@@ -78,6 +119,7 @@ class DetectionSignals:
     browser_globals: list[str]
     meta: dict[str, list[str]]
     script_srcs: list[str]
+    script_urls: list[str]
     script_bodies: list[str]
     script_body_searches: list[SearchText]
     urls: list[str]
@@ -99,6 +141,7 @@ class DetectionSignals:
         script_body_searches = [body_search for _, body_search in script_body_resources]
         parser = _parse_body(body)
         url_attrs = extract_url_attrs_from_parser(parser)
+        script_srcs = fetch.script_srcs or extract_script_srcs_from_parser(parser)
         signals = cls(
             body=body,
             body_search=SearchText(body),
@@ -115,7 +158,8 @@ class DetectionSignals:
             cookie_pairs=list(fetch.cookies.items()),
             browser_globals=list(fetch.browser_globals),
             meta=extract_meta_from_parser(parser),
-            script_srcs=fetch.script_srcs or extract_script_srcs_from_parser(parser),
+            script_srcs=script_srcs,
+            script_urls=_resolved_script_urls(fetch, script_resources, script_srcs),
             script_bodies=script_bodies,
             script_body_searches=script_body_searches,
             urls=[url for url in [fetch.url, fetch.final_url] if url],

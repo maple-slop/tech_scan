@@ -21,6 +21,7 @@ RULES = [
     Rule("WordPress", DIM_CMS, 90, header_detector("link", r"api\.w\.org|wp-json")),
     Rule("WordPress", DIM_CMS, 90, header_detector("x-pingback", r"/xmlrpc\.php$")),
     Rule("WordPress", DIM_CMS, 90, header_detector("x-powered-by", r"\bwordpress\b")),
+    Rule("WordPress", DIM_CMS, 90, header_detector("x-powered-by", r"^wp engine$")),
     Rule("WordPress", DIM_CMS, 90, cookie_name_detector(r"wordpress_(?:logged_in|sec|test_cookie)|wp-settings")),
     Rule("WordPress", DIM_CMS, 80, script_url_detector(r"/wp-(?:content|includes)/|wp-embed(?:\.min)?\.js")),
     Rule("WordPress", DIM_CMS, 75, embedded_url_detector(r"/(?:wp-json|wp-admin|wp-content|wp-includes)/|/xmlrpc\.php(?:[?#]|$)")),
@@ -103,4 +104,8 @@ RULES = [
         script_body_detector(r"Telerik\.Sitefinity", "sitefinity script marker"),
         script_url_detector(r"/Sitefinity/"),
     )),
+    Rule("HubSpot CMS Hub", DIM_CMS, 95, meta_detector("generator", r"^hubspot$", "hubspot generator meta")),
+    Rule("HubSpot CMS Hub", DIM_CMS, 90, header_detector("x-hs-hub-id", r"^\d+$")),
+    Rule("HubSpot CMS Hub", DIM_CMS, 90, header_detector("x-powered-by", r"\bhubspot\b")),
+    Rule("CrafterCMS", DIM_CMS, 95, header_detector("x-powered-by", r"\bcraftercms\b")),
 ]

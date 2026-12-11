@@ -1742,6 +1742,290 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(stimulus["Stimulus"].confidence, 65)
         self.assertEqual(rails["Ruby on Rails"].confidence, 85)
 
+    def test_builtin_script_url_detector_matches_script_srcs_and_skips_failed_resources(self):
+        provider = BuiltinProvider()
+
+        browser_fetch = FetchResult(
+            input="example.com",
+            url="https://example.com/app/",
+            final_url="https://example.com/app/",
+            status=200,
+            headers={},
+            cookies={},
+            body="",
+            mode="browser",
+            script_srcs=[
+                "/wp-includes/js/jquery/jquery.min.js?ver=3.7.1",
+                "https://code.jquery.com/jquery-3.7.1.slim.min.js",
+                "/assets/jquery-3.5.1.min-729e416557a36506.js",
+                "/etc.clientlibs/site/clientlib-trc-jquery.min.ef2131d94521.js",
+                "https://example.com/_next/static/chunks/main.js",
+            ],
+        )
+        browser_findings = {f.name: f for f in provider.detect(browser_fetch)}
+        self.assertIn("jQuery", browser_findings)
+        self.assertIn("Next.js", browser_findings)
+        jquery_urls = {ev.detail for ev in browser_findings["jQuery"].evidence if ev.source == "script_url"}
+        self.assertIn("https://example.com/wp-includes/js/jquery/jquery.min.js?ver=3.7.1", jquery_urls)
+        self.assertIn("https://code.jquery.com/jquery-3.7.1.slim.min.js", jquery_urls)
+        self.assertIn("https://example.com/assets/jquery-3.5.1.min-729e416557a36506.js", jquery_urls)
+        self.assertIn("https://example.com/etc.clientlibs/site/clientlib-trc-jquery.min.ef2131d94521.js", jquery_urls)
+
+        failed_script_fetch = make_fetch_with_resources(
+            url="https://example.com/",
+            body='<script src="/js/jquery.min.js"></script><script src="/js/jquery-3.7.1.min.js"></script>',
+            resources=[
+                ResourceObservation(
+                    id="script:1",
+                    kind="script",
+                    url="https://example.com/js/jquery.min.js",
+                    final_url="https://example.com/js/jquery.min.js",
+                    status=404,
+                    headers={},
+                    cookies={},
+                    body="Not Found",
+                    parent_id="document:0",
+                ),
+                ResourceObservation(
+                    id="script:2",
+                    kind="script",
+                    url="https://example.com/js/jquery-3.7.1.min.js",
+                    final_url=None,
+                    status=None,
+                    headers={},
+                    cookies={},
+                    body="",
+                    parent_id="document:0",
+                    error="timeout",
+                ),
+            ],
+        )
+        self.assertNotIn("jQuery", names(provider.detect(failed_script_fetch)))
+
+        non_jquery_fetch = FetchResult(
+            input="example.com",
+            url="https://example.com/",
+            final_url="https://example.com/",
+            status=200,
+            headers={},
+            cookies={},
+            body="",
+            mode="browser",
+            script_srcs=[
+                "https://example.com/js/jquery.min.js.map",
+                "https://example.com/js/jquery.json",
+                "https://example.com/js/jquery-migrate.min.js",
+                "https://example.com/js/jquery-ui.min.js",
+            ],
+        )
+        self.assertNotIn("jQuery", names(provider.detect(non_jquery_fetch)))
+
+    def test_builtin_header_detector_handles_mixed_case_headers(self):
+        fetch = FetchResult(
+            input="example.com",
+            url="https://example.com",
+            final_url="https://example.com/",
+            status=200,
+            headers={"Server": "cloudflare", "X-Akamai-Transformed": "9 - 0 pmb=mRUM,2"},
+            cookies={},
+            body="",
+            mode="requests",
+        )
+        detected = names(BuiltinProvider().detect(fetch))
+        self.assertIn("Cloudflare", detected)
+        self.assertIn("Akamai", detected)
+
+    def test_builtin_avoids_rum_script_false_positives_and_keeps_real_vue2_and_same_site_nextjs(self):
+        provider = BuiltinProvider()
+        rum_snippet = (
+            'if(la.__NEXT_DATA__&&la.__NEXT_DATA__.buildId)return"";'
+            'if(la.__NUXT__||la.$nuxt)return"";'
+            'if("__vue__"===b||"__vue_app__"===b)return"";'
+            'document.querySelectorAll("[ng-version]");'
+        )
+        cross_site_rum = make_fetch_with_resources(
+            url="https://app.example.com/",
+            body="<html><div id='root'></div></html>",
+            resources=[
+                script_resource(
+                    url="https://js-cdn.dynatrace.com/jstag/complete.js",
+                    body=rum_snippet,
+                ),
+                script_resource(
+                    url="https://app.example.com/assets/index.js",
+                    body='var e = Symbol.for("react.element");',
+                ),
+            ],
+        )
+        cross_site_names = names(provider.detect(cross_site_rum))
+        self.assertIn("React", cross_site_names)
+        for unexpected in ("Vue.js", "Next.js", "Nuxt", "Angular"):
+            self.assertNotIn(unexpected, cross_site_names)
+
+        self_hosted_rum = make_fetch_with_resources(
+            url="https://app.example.com/",
+            body="<html></html>",
+            resources=[
+                script_resource(
+                    url="https://app.example.com/ruxitagentjs.js",
+                    body='if(la.__NEXT_DATA__&&la.__NEXT_DATA__.buildId)return"";if("__vue__"===b)return"";',
+                ),
+            ],
+        )
+        self_hosted_names = names(provider.detect(self_hosted_rum))
+        self.assertNotIn("Next.js", self_hosted_names)
+        self.assertNotIn("Vue.js", self_hosted_names)
+
+        vue2_and_next = make_fetch_with_resources(
+            url="https://app.example.com/",
+            body="<html></html>",
+            resources=[
+                script_resource(
+                    url="https://app.example.com/chunk-vendors.js",
+                    body="r&&(r.__vue__=null),n.$el&&(n.$el.__vue__=n)",
+                ),
+                script_resource(
+                    url="https://app.example.com/app.js",
+                    body="(self.__next_f=self.__next_f||[]).push([1,[]])",
+                ),
+            ],
+        )
+        valid_names = names(provider.detect(vue2_and_next))
+        self.assertIn("Vue.js", valid_names)
+        self.assertIn("Next.js", valid_names)
+
+    def test_builtin_detects_minified_angular_ivy_and_react_symbol(self):
+        provider = BuiltinProvider()
+        angular_fetch = make_fetch_with_resources(
+            url="https://app.example.com/",
+            body="<html><app-root></app-root></html>",
+            resources=[
+                script_resource(
+                    url="https://app.example.com/main.js",
+                    body='const s="_ngcontent-abc";AppComponent.ɵcmp=ɵɵdefineComponent({});',
+                ),
+            ],
+        )
+        self.assertIn("Angular", names(provider.detect(angular_fetch)))
+
+        react_fetch = make_fetch_with_resources(
+            url="https://app.example.com/",
+            body="<html><div id='root'></div></html>",
+            resources=[
+                script_resource(
+                    url="https://app.example.com/static/js/main.js",
+                    body='var t=Symbol.for("react.transitional.element");',
+                ),
+            ],
+        )
+        self.assertIn("React", names(provider.detect(react_fetch)))
+
+    def test_builtin_detects_expanded_cdn_waf_server_and_cms_rules(self):
+        provider = BuiltinProvider()
+
+        cases = [
+            (make_fetch(headers={"akamai-grn": "0.123.456"}), {"Akamai"}),
+            (make_fetch(headers={"x-akamai-transformed": "9 - 0 pmb=mRUM,2"}), {"Akamai"}),
+            (make_fetch(cookies={"AKA_A2": "A"}), {"Akamai"}),
+            (make_fetch(cookies={"bm_sz": "abc", "_abck": "xyz"}), {"Akamai Bot Manager", "Akamai"}),
+            (make_fetch(headers={"x-served-by": "cache-syd10177-SYD, cache-nrt-rjaa8190038-NRT"}), {"Fastly"}),
+            (make_fetch(headers={"x-timer": "S1796830024.846123,VS0,VE3"}), {"Fastly"}),
+            (make_fetch(headers={"fastly-restarts": "1"}), {"Fastly"}),
+            (make_fetch(headers={"via": "1.1 Caddy"}), {"Caddy"}),
+            (make_fetch(headers={"x-envoy-upstream-service-time": "145"}), {"Envoy"}),
+            (make_fetch(headers={"via": "1.1 abc123.cloudfront.net (CloudFront)"}), {"AWS CloudFront"}),
+            (make_fetch(headers={"x-amz-bucket-region": "us-east-1"}), {"Amazon S3"}),
+            (make_fetch(headers={"x-amz-server-side-encryption": "AES256"}), {"Amazon S3"}),
+            (make_fetch(headers={"server": "awselb/2.0"}), {"Amazon ELB"}),
+            (make_fetch(cookies={"AWSALB": "tok", "AWSELBCORS": "tok"}), {"Amazon ELB"}),
+            (make_fetch(headers={"x-amz-apigw-id": "IH70WHuCywMEmdA="}), {"Amazon API Gateway"}),
+            (make_fetch(headers={"apigw-requestid": "IH8E9j0tywMEM4g="}), {"Amazon API Gateway"}),
+            (make_fetch(headers={"x-amzn-waf-action": "challenge"}), {"AWS WAF"}),
+            (make_fetch(headers={"via": "1.1 google"}), {"Google Cloud CDN"}),
+            (make_fetch(headers={"x-azure-ref": "20261211T063037Z-15cbc467"}), {"Azure Front Door"}),
+            (make_fetch(cookies={"ApplicationGatewayAffinity": "abc"}), {"Azure Application Gateway"}),
+            (make_fetch(headers={"server": "Pantheon"}), {"Pantheon"}),
+            (make_fetch(headers={"x-pantheon-styx-hostname": "styx-au-a-1"}), {"Pantheon"}),
+            (make_fetch(headers={"x-kpsdk-ct": "03Vib9Nl"}, cookies={"KP_UIDz": "1"}), {"Kasada"}),
+            (make_fetch(cookies={"NSC_ESNS": "abc"}), {"Citrix NetScaler"}),
+            (make_fetch(cookies={"NSC_qspe_vserver_1": "abc"}), {"Citrix NetScaler"}),
+            (make_fetch(headers={"server": "sfdcedge", "x-sfdc-edge-cache": "none"}), {"Salesforce Edge"}),
+            (make_fetch(cookies={"f5_194_114_112_65_443": "1"}), {"F5 BIG-IP"}),
+            (make_fetch(headers={"x-powered-by": "WP Engine"}), {"WordPress", "PHP"}),
+            (make_fetch(body='<meta name="generator" content="HubSpot">'), {"HubSpot CMS Hub"}),
+            (make_fetch(headers={"x-hs-hub-id": "244219189"}), {"HubSpot CMS Hub"}),
+            (make_fetch(headers={"x-powered-by": "CrafterCMS"}), {"CrafterCMS", "Java"}),
+        ]
+
+        for fetch, expected in cases:
+            detected = names(provider.detect(fetch))
+            for tech in expected:
+                self.assertIn(tech, detected, msg=f"Expected {tech} in {detected} for {fetch}")
+
+        # Case-sensitivity & boundary negatives
+        self.assertNotIn("Fastly", names(provider.detect(make_fetch(headers={"x-served-by": "cache-foo-bar"}))))
+        self.assertNotIn("Fastly", names(provider.detect(make_fetch(headers={"x-timer": "s1796830024.1,vs0,ve3"}))))
+        self.assertNotIn("Caddy", names(provider.detect(make_fetch(headers={"via": "1.1 caddy.example.com"}))))
+        self.assertNotIn("Citrix NetScaler", names(provider.detect(make_fetch(cookies={"NSC_X": "1"}))))
+        self.assertNotIn(
+            "HubSpot CMS Hub",
+            names(provider.detect(make_fetch(headers={"x-hs-portal-id": "6820733", "x-hubspot-correlation-id": "abc"}))),
+        )
+
+    def test_builtin_implied_rules_cover_same_and_cross_dimension(self):
+        provider = BuiltinProvider()
+
+        next_names = names(provider.detect(make_fetch(headers={"x-powered-by": "Next.js"})))
+        self.assertIn("Next.js", next_names)
+        self.assertIn("React", next_names)
+
+        nuxt_names = names(provider.detect(make_fetch(body='<script src="/_nuxt/app.js"></script>')))
+        self.assertIn("Nuxt", nuxt_names)
+        self.assertIn("Vue.js", nuxt_names)
+
+        aem_names = names(provider.detect(make_fetch(body='<script src="/etc.clientlibs/site.js"></script>')))
+        self.assertIn("Adobe Experience Manager", aem_names)
+        self.assertIn("Java", aem_names)
+
+        sitecore_names = names(provider.detect(make_fetch(cookies={"sxa_site": "main"})))
+        self.assertIn("Sitecore", sitecore_names)
+        self.assertIn("ASP.NET", sitecore_names)
+
+        ghost_names = names(provider.detect(make_fetch(body='<meta name="generator" content="Ghost 5.0">')))
+        self.assertIn("Ghost", ghost_names)
+        self.assertIn("Node.js", ghost_names)
+
+        spring_sec_names = names(provider.detect(make_fetch(body='<input name="_csrf" value="1">')))
+        self.assertIn("Spring Security", spring_sec_names)
+        self.assertNotIn("Java", spring_sec_names)
+
+    def test_observations_decouples_display_names_from_observed_headers(self):
+        from tech_scan.observations import (
+            OBSERVED_HEADERS,
+            collect_header_observations,
+            header_display_name,
+        )
+
+        self.assertEqual(header_display_name("akamai-grn"), "Akamai-GRN")
+        self.assertEqual(header_display_name("apigw-requestid"), "Apigw-RequestId")
+        self.assertNotIn("x-timer", OBSERVED_HEADERS)
+        self.assertNotIn("x-hs-portal-id", OBSERVED_HEADERS)
+
+        fetch = make_fetch(
+            headers={
+                "akamai-grn": "0.123.456",
+                "x-timer": "S1796830024.846123,VS0,VE3",
+                "x-azure-ref": "20261211T063037Z-ref",
+                "server": "CustomEdge/1.0",
+            }
+        )
+        findings = BuiltinProvider().detect(fetch)
+        observations = collect_header_observations(fetch, findings)
+        observed_names = {obs.name for obs in observations}
+        # Akamai-GRN and X-Azure-Ref were matched as finding evidence so they are suppressed;
+        # X-Timer is not an observed header; unmatched Server remains observed.
+        self.assertEqual(observed_names, {"Server"})
+
 
 if __name__ == "__main__":
     unittest.main()

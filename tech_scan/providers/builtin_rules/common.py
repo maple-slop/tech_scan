@@ -6,6 +6,7 @@ from typing import Callable
 
 from tech_scan.models import Evidence, FetchResult, ResourceObservation
 from tech_scan.observations import header_display_name
+from tech_scan.url_policy import same_site
 
 from ..regex_compile import SearchablePattern, SearchText, compile_regex
 from ..signals import DetectionSignals
@@ -52,9 +53,9 @@ def header_detector(
     display_name = header_display_name(header_key)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
-        if header_key not in fetch.headers:
+        if header_key not in context.headers:
             return []
-        value = fetch.headers[header_key]
+        value = context.headers[header_key]
         if regex.search(value):
             detail = f"{display_name}: {value}" if value else display_name
             return [Evidence(source="header", detail=detail)]
@@ -130,10 +131,6 @@ def body_detector(
     return detect
 
 
-def _is_successful_resource(resource: ResourceObservation) -> bool:
-    return not resource.error and (resource.status is None or 200 <= resource.status < 400)
-
-
 def _source_url(resource: ResourceObservation) -> str:
     return resource.final_url or resource.url
 
@@ -143,15 +140,22 @@ def script_body_detector(
     evidence_label: str = "script body",
     *,
     case_sensitive: bool = False,
+    same_site_only: bool = False,
 ) -> Detector:
     regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
-        return [
-            Evidence(source="script_body", detail=evidence_label, url=_source_url(resource))
-            for resource, body_search in context.script_body_resources
-            if _matches(regex, body_search)
-        ]
+        target_url = fetch.final_url or fetch.url or ""
+        evidence: list[Evidence] = []
+        for resource, body_search in context.script_body_resources:
+            source_url = _source_url(resource)
+            if same_site_only and target_url and (not source_url or not same_site(target_url, source_url)):
+                continue
+            if _matches(regex, body_search):
+                evidence.append(
+                    Evidence(source="script_body", detail=evidence_label, url=source_url)
+                )
+        return evidence
 
     return detect
 
@@ -165,11 +169,9 @@ def script_url_detector(
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
-            Evidence(source="script_url", detail=_source_url(resource))
-            for resource in context.script_resources
-            if _is_successful_resource(resource)
-            and _source_url(resource)
-            and _matches(regex, _source_url(resource))
+            Evidence(source="script_url", detail=url)
+            for url in context.script_urls
+            if url and _matches(regex, url)
         ]
 
     return detect

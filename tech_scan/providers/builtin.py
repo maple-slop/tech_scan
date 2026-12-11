@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from tech_scan.models import DIM_BACKEND, DIM_FRONTEND, Evidence, FetchResult, Finding
+from tech_scan.models import Evidence, FetchResult, Finding
 from tech_scan.url_policy import same_site
 
 from .base import Provider
-from .builtin_rules import IMPLIED_BACKENDS, IMPLIED_FRONTENDS, RULES
+from .builtin_rules import IMPLIED_RULES, RULES
 from .signals import DetectionSignals
 
 
@@ -63,38 +63,25 @@ class BuiltinProvider(Provider):
                     evidence=list(dict.fromkeys(evidence)),
                 )
 
-        self._add_implied_backends(findings)
-        self._add_implied_frontends(findings)
+        self._add_implied_findings(findings)
         return list(findings.values())
 
-    def _add_implied_backends(
+    def _add_implied_findings(
         self, findings: dict[tuple[str, str], Finding]
     ) -> None:
-        for source, (implied_name, confidence) in IMPLIED_BACKENDS.items():
-            source_key = (source.lower(), DIM_BACKEND)
-            implied_key = (implied_name.lower(), DIM_BACKEND)
-            if source_key not in findings or implied_key in findings:
-                continue
-            findings[implied_key] = Finding(
-                name=implied_name,
-                dimension=DIM_BACKEND,
-                provider=self.name,
-                confidence=confidence,
-                evidence=[Evidence(source="implied", detail=source)],
-            )
-
-    def _add_implied_frontends(
-        self, findings: dict[tuple[str, str], Finding]
-    ) -> None:
-        for source, (implied_name, confidence) in IMPLIED_FRONTENDS.items():
-            source_key = (source.lower(), DIM_FRONTEND)
-            implied_key = (implied_name.lower(), DIM_FRONTEND)
-            if source_key not in findings or implied_key in findings:
-                continue
-            findings[implied_key] = Finding(
-                name=implied_name,
-                dimension=DIM_FRONTEND,
-                provider=self.name,
-                confidence=confidence,
-                evidence=[Evidence(source="implied", detail=source)],
-            )
+        changed = True
+        while changed:
+            changed = False
+            for rule in IMPLIED_RULES:
+                source_key = (rule.source_name.lower(), rule.source_dimension)
+                implied_key = (rule.target_name.lower(), rule.target_dimension)
+                if source_key not in findings or implied_key in findings:
+                    continue
+                findings[implied_key] = Finding(
+                    name=rule.target_name,
+                    dimension=rule.target_dimension,
+                    provider=self.name,
+                    confidence=rule.confidence,
+                    evidence=[Evidence(source="implied", detail=rule.source_name)],
+                )
+                changed = True
