@@ -180,7 +180,7 @@ async def capture_browser_page(
         body = await page.content()
         globals_result = await page.evaluate(
             """() => Object.keys(window).filter((k) =>
-                /React|Vue|Angular|__NEXT|__NUXT|Svelte|jQuery|webpack/i.test(k)
+                /React|Preact|Vue|Angular|__NEXT|__NUXT|Svelte|jQuery|webpack|Alpine|Astro|htmx|Qwik|Polymer|__remixContext|Solid|_\\$HY|_\\$PROXY|Sfjs|_rails_loaded|Joomla|jcomments|Liferay|Mage|VarienForm|SitecoreUtilities|Umbraco|UC_|Webflow/i.test(k)
             )"""
         )
         script_srcs = await page.evaluate(

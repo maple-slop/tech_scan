@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Callable
 
 from tech_scan.models import Evidence, FetchResult, ResourceObservation
@@ -24,8 +25,14 @@ class Rule:
     detect: Detector
 
 
-def _compile(pattern: str, *, literal_prefilter: bool = False) -> SearchablePattern:
-    return compile_regex(pattern, literal_prefilter=literal_prefilter)
+def _compile(
+    pattern: str,
+    *,
+    literal_prefilter: bool = False,
+    case_sensitive: bool = False,
+) -> SearchablePattern:
+    flags = 0 if case_sensitive else re.I
+    return compile_regex(pattern, flags=flags, literal_prefilter=literal_prefilter)
 
 
 def _matches(regex: SearchablePattern, haystack: str | SearchText) -> bool:
@@ -34,22 +41,36 @@ def _matches(regex: SearchablePattern, haystack: str | SearchText) -> bool:
     return bool(regex.search(haystack))
 
 
-def header_detector(header: str, pattern: str) -> Detector:
-    regex = _compile(pattern)
+def header_detector(
+    header: str,
+    pattern: str,
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, case_sensitive=case_sensitive)
     header_key = header.lower()
     display_name = header_display_name(header_key)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
-        value = fetch.headers.get(header_key, "")
-        if value and regex.search(value):
-            return [Evidence(source="header", detail=f"{display_name}: {value}")]
+        if header_key not in fetch.headers:
+            return []
+        value = fetch.headers[header_key]
+        if regex.search(value):
+            detail = f"{display_name}: {value}" if value else display_name
+            return [Evidence(source="header", detail=detail)]
         return []
 
     return detect
 
 
-def meta_detector(name: str, pattern: str, evidence: str | None = None) -> Detector:
-    regex = _compile(pattern)
+def meta_detector(
+    name: str,
+    pattern: str,
+    evidence: str | None = None,
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, case_sensitive=case_sensitive)
     meta_key = name.lower()
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
@@ -61,8 +82,12 @@ def meta_detector(name: str, pattern: str, evidence: str | None = None) -> Detec
     return detect
 
 
-def cookie_name_detector(pattern: str) -> Detector:
-    regex = _compile(pattern)
+def cookie_name_detector(
+    pattern: str,
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         evidence: list[Evidence] = []
@@ -74,8 +99,13 @@ def cookie_name_detector(pattern: str) -> Detector:
     return detect
 
 
-def cookie_value_detector(pattern: str, evidence: str) -> Detector:
-    regex = _compile(pattern)
+def cookie_value_detector(
+    pattern: str,
+    evidence: str,
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         cookie_pairs = "\n".join(
@@ -86,8 +116,13 @@ def cookie_value_detector(pattern: str, evidence: str) -> Detector:
     return detect
 
 
-def body_detector(pattern: str, evidence: str) -> Detector:
-    regex = _compile(pattern, literal_prefilter=True)
+def body_detector(
+    pattern: str,
+    evidence: str,
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [Evidence(source="body", detail=evidence)] if _matches(regex, context.body_search) else []
@@ -103,8 +138,13 @@ def _source_url(resource: ResourceObservation) -> str:
     return resource.final_url or resource.url
 
 
-def script_body_detector(pattern: str, evidence_label: str = "script body") -> Detector:
-    regex = _compile(pattern, literal_prefilter=True)
+def script_body_detector(
+    pattern: str,
+    evidence_label: str = "script body",
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
@@ -116,8 +156,12 @@ def script_body_detector(pattern: str, evidence_label: str = "script body") -> D
     return detect
 
 
-def script_url_detector(pattern: str) -> Detector:
-    regex = _compile(pattern, literal_prefilter=True)
+def script_url_detector(
+    pattern: str,
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
@@ -143,8 +187,12 @@ def any_detector(*detectors: Detector) -> Detector:
     return detect
 
 
-def global_detector(pattern: str) -> Detector:
-    regex = _compile(pattern, literal_prefilter=True)
+def global_detector(
+    pattern: str,
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
@@ -156,8 +204,12 @@ def global_detector(pattern: str) -> Detector:
     return detect
 
 
-def url_detector(pattern: str) -> Detector:
-    regex = _compile(pattern, literal_prefilter=True)
+def url_detector(
+    pattern: str,
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [
@@ -169,8 +221,12 @@ def url_detector(pattern: str) -> Detector:
     return detect
 
 
-def embedded_url_detector(pattern: str) -> Detector:
-    regex = _compile(pattern, literal_prefilter=True)
+def embedded_url_detector(
+    pattern: str,
+    *,
+    case_sensitive: bool = False,
+) -> Detector:
+    regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
 
     def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         return [

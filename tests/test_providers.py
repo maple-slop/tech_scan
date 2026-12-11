@@ -192,15 +192,24 @@ class ProviderRegexCompileTests(unittest.TestCase):
         self.assertEqual(regex.search_calls, 0)
 
 
-def make_fetch_with_resources(body="", resources=None, url="https://example.com", globals_=None):
+def make_fetch_with_resources(
+    body="",
+    resources=None,
+    url="https://example.com",
+    globals_=None,
+    headers=None,
+    cookies=None,
+):
+    normalized_headers = {k.lower(): v for k, v in (headers or {}).items()}
+    normalized_cookies = cookies or {}
     document = ResourceObservation(
         id="document:0",
         kind="document",
         url=url,
         final_url=url,
         status=200,
-        headers={},
-        cookies={},
+        headers=normalized_headers,
+        cookies=normalized_cookies,
         body=body,
     )
     all_resources = [document, *(resources or [])]
@@ -209,8 +218,8 @@ def make_fetch_with_resources(body="", resources=None, url="https://example.com"
         url=url,
         final_url=url,
         status=200,
-        headers={},
-        cookies={},
+        headers=normalized_headers,
+        cookies=normalized_cookies,
         body=body,
         mode="requests",
         browser_globals=globals_ or [],
@@ -264,7 +273,7 @@ class ProviderTests(unittest.TestCase):
                 "X-AspNet-Version": "4.0.30319",
             },
             cookies={"JSESSIONID": "abc", ".AspNetCore.Session": "xyz"},
-            body="Whitelabel Error Page /login.jsp",
+            body='Whitelabel Error Page <a href="/login.jsp">Login</a>',
         )
 
         detected = BuiltinProvider().detect(fetch)
@@ -1614,6 +1623,124 @@ class ProviderTests(unittest.TestCase):
             Evidence(source="script_body", detail="js", url="https://example.com/demo.js"),
             by_name["DemoJS"].evidence,
         )
+
+    def test_cross_site_script_body_is_capped_while_same_site_and_cdn_script_url_keep_score(self):
+        third_party_widget = make_fetch_with_resources(
+            url="https://app.example.com/",
+            body="<html></html>",
+            resources=[
+                script_resource(
+                    url="https://widget.intercom.io/widget.js",
+                    body="ReactDOM.render(App, root)",
+                )
+            ],
+        )
+        same_site_cdn = make_fetch_with_resources(
+            url="https://app.example.com/",
+            body="<html></html>",
+            resources=[
+                script_resource(
+                    url="https://cdn.example.com/static/app.js",
+                    body="ReactDOM.render(App, root)",
+                )
+            ],
+        )
+        public_cdn_library = make_fetch_with_resources(
+            url="https://app.example.com/",
+            body="<html></html>",
+            resources=[
+                script_resource(
+                    url="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js",
+                    body="",
+                )
+            ],
+        )
+
+        widget_react = next(
+            finding for finding in BuiltinProvider().detect(third_party_widget) if finding.name == "React"
+        )
+        cdn_react = next(
+            finding for finding in BuiltinProvider().detect(same_site_cdn) if finding.name == "React"
+        )
+        cdn_jquery = next(
+            finding for finding in BuiltinProvider().detect(public_cdn_library) if finding.name == "jQuery"
+        )
+
+        self.assertEqual(widget_react.confidence, 50)
+        self.assertEqual(cdn_react.confidence, 70)
+        self.assertEqual(cdn_jquery.confidence, 75)
+
+    def test_tightened_builtin_rules_avoid_common_false_positives(self):
+        noisy_fetch = make_fetch_with_resources(
+            url="https://example.com/",
+            headers={"X-Amz-Request-Id": "req-123", "Server": "CustomGhost/1.0"},
+            cookies={"XSRF-TOKEN": "plain-token", "COMPANY_ID": "42", "my_cfid_note": "1"},
+            body=(
+                '<div class="sf_lead sf_menu">We visited Jakarta. '
+                "Read about Spring Boot, joomla. and shopware. "
+                '<a href="https://other.test/page.jsp">external</a>'
+                '<img src="https://cdn.other.test/wp-content/a.png">'
+                "<script>if (window.jQuery) {}</script></div>"
+            ),
+            globals_=["preact", "__PREACT_DEVTOOLS__"],
+            resources=[
+                script_resource(
+                    url="https://example.com/static/solid.min.js",
+                    body="function createComponent(){} function delegateEvents(){}",
+                ),
+                script_resource(
+                    url="https://example.com/static/preact.min.js",
+                    body="var x = createApp(); new Modal({ target: el }); var qdev = 1; var qrl = 2; tracking.core(); if (window.jQuery && $.fn.jquery) {}",
+                ),
+            ],
+        )
+
+        detected = names(BuiltinProvider().detect(noisy_fetch))
+
+        for unexpected in (
+            "SolidJS",
+            "React",
+            "Vue.js",
+            "Svelte",
+            "Qwik",
+            "jQuery",
+            "Angular",
+            "Sitefinity",
+            "Liferay",
+            "Laravel",
+            "Amazon S3",
+            "Akamai",
+            "Spring",
+            "Java EE/Jakarta EE",
+            "JSP",
+            "WordPress",
+            "Joomla",
+            "Shopware",
+            "Adobe ColdFusion",
+        ):
+            self.assertNotIn(unexpected, detected)
+
+    def test_calibrated_builtin_rule_confidences(self):
+        provider = BuiltinProvider()
+
+        flask = {f.name: f for f in provider.detect(make_fetch(headers={"Server": "Werkzeug/3.0"}))}
+        django = {f.name: f for f in provider.detect(make_fetch(cookies={"sessionid": "abc"}))}
+        laravel = {f.name: f for f in provider.detect(make_fetch(body='<input name="_token" value="1">'))}
+        spring_sec = {f.name: f for f in provider.detect(make_fetch(body='<input name="_csrf" value="1">'))}
+        stimulus = {f.name: f for f in provider.detect(make_fetch(body='<div data-controller="menu"></div>'))}
+        rails = {
+            f.name: f
+            for f in provider.detect(
+                make_fetch(body='<meta name="csrf-param" content="authenticity_token">')
+            )
+        }
+
+        self.assertEqual(flask["Flask"].confidence, 65)
+        self.assertEqual(django["Django"].confidence, 60)
+        self.assertEqual(laravel["Laravel"].confidence, 55)
+        self.assertEqual(spring_sec["Spring Security"].confidence, 55)
+        self.assertEqual(stimulus["Stimulus"].confidence, 65)
+        self.assertEqual(rails["Ruby on Rails"].confidence, 85)
 
 
 if __name__ == "__main__":
