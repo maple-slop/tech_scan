@@ -338,9 +338,7 @@ class CacheStore:
             ),
         )
         self.conn.commit()
-        record = self.get(target, source, proxy, 0, identity)
-        assert record is not None
-        return record
+        return CacheRecord(fetch, created_at, now)
 
     def iter_records(
         self,

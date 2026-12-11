@@ -25,9 +25,9 @@ class Diagnostics:
 
 
 def short_exception(exc: BaseException) -> str:
-    return str(exc)
+    return str(exc) or type(exc).__name__
 
 
 def exception_with_traceback(exc: BaseException, message: str | None = None) -> str:
-    prefix = message if message is not None else str(exc)
+    prefix = message if message is not None else short_exception(exc)
     return f"{prefix}\n{traceback.format_exc()}"

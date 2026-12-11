@@ -22,9 +22,11 @@ from .resources import (
     make_resource,
 )
 
+MAX_DOCUMENT_BODY_BYTES = 2 * 1024 * 1024
 MAX_SCRIPT_RESOURCES = 25
 MAX_SCRIPT_BODY_BYTES = 1024 * 1024
 MAX_SCRIPT_FETCH_WORKERS = 8
+RESPONSE_CHUNK_BYTES = 65536
 
 
 @dataclass(frozen=True)
@@ -37,11 +39,41 @@ def _cookie_dict(cookies: requests.cookies.RequestsCookieJar) -> dict[str, str]:
     return {cookie.name: cookie.value for cookie in cookies}
 
 
+def _close_quietly(obj: object) -> None:
+    close = getattr(obj, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
+def _read_response_bytes(
+    response: requests.Response, max_bytes: int | None = None
+) -> bytes | None:
+    iter_content = getattr(response, "iter_content", None)
+    if callable(iter_content) and max_bytes is not None:
+        buffer = bytearray()
+        for chunk in iter_content(chunk_size=RESPONSE_CHUNK_BYTES):
+            if not chunk:
+                continue
+            remaining = max_bytes - len(buffer)
+            if remaining <= 0:
+                break
+            if len(chunk) > remaining:
+                buffer.extend(chunk[:remaining])
+                break
+            buffer.extend(chunk)
+        return bytes(buffer)
+    return response.content if hasattr(response, "content") else None
+
+
 def _response_text(response: requests.Response, max_bytes: int | None = None) -> str:
-    content = response.content if hasattr(response, "content") else None
+    content = _read_response_bytes(response, max_bytes=max_bytes)
+    text = "" if content is not None else (response.text or "")
     return limited_text_from_bytes_or_text(
         content=content,
-        text=response.text or "",
+        text=text,
         encoding=response.encoding or "utf-8",
         max_bytes=max_bytes,
     )
@@ -68,6 +100,7 @@ def _get_with_same_host_redirects(
                     timeout=timeout,
                     proxies=proxies,
                     allow_redirects=False,
+                    stream=True,
                     **request_kwargs,
                 )
         else:
@@ -77,6 +110,7 @@ def _get_with_same_host_redirects(
                 timeout=timeout,
                 proxies=proxies,
                 allow_redirects=False,
+                stream=True,
                 **request_kwargs,
             )
         next_url = redirect_target(current_url, response.headers.get("location"))
@@ -100,6 +134,7 @@ def _get_with_same_host_redirects(
                 cookies=_cookie_dict(response.cookies),
             )
         )
+        _close_quietly(response)
         if diagnostics:
             diagnostics.log(1, f"requests redirect: {current_url} -> {next_url}")
         current_url = next_url
@@ -140,6 +175,7 @@ def _script_resource_from_url(
 ) -> ResourceObservation:
     resource_id = f"script:{index}"
     session = requests.Session()
+    script_response = None
     try:
         if diagnostics:
             diagnostics.log(3, f"requests script fetch start: {script_url}")
@@ -173,6 +209,9 @@ def _script_resource_from_url(
             error=short_exception(exc),
             parent_id=document_id,
         )
+    finally:
+        _close_quietly(script_response)
+        _close_quietly(session)
 
 
 def _fetch_script_resources(
@@ -224,6 +263,7 @@ def fetch_requests(
     request_kwargs = {}
     if verify is not None:
         request_kwargs["verify"] = verify
+    response = None
 
     try:
         if diagnostics:
@@ -237,7 +277,13 @@ def fetch_requests(
             diagnostics,
         )
         response = redirect_fetch.response
-        document = _resource_from_response("document:0", "document", url, response)
+        document = _resource_from_response(
+            "document:0",
+            "document",
+            url,
+            response,
+            max_body_bytes=MAX_DOCUMENT_BODY_BYTES,
+        )
         if diagnostics:
             diagnostics.log(
                 3,
@@ -248,6 +294,8 @@ def fetch_requests(
         script_srcs = extract_script_srcs(body)
         resources = [*redirect_fetch.redirects, document]
         base_url = response.url or url
+        _close_quietly(response)
+        response = None
         script_urls: list[tuple[int, str]] = []
         for index, src in enumerate(script_srcs[:MAX_SCRIPT_RESOURCES]):
             script_url = safe_urljoin(base_url, src)
@@ -294,6 +342,9 @@ def fetch_requests(
         error = (
             exception_with_traceback(exc) if include_traceback else short_exception(exc)
         )
+    finally:
+        _close_quietly(response)
+        _close_quietly(session)
 
     error_resource = make_error_resource(
         "document:0", "document", url, error or "request failed"

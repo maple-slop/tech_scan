@@ -9,12 +9,13 @@ import threading
 import time
 import unittest
 import warnings
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from urllib3.exceptions import InsecureRequestWarning
 
-from tech_scan.diagnostics import Diagnostics
+from tech_scan.diagnostics import Diagnostics, short_exception
 from tech_scan.fetchers.adblock import (
     LazyAdblockRule,
     _rule_to_regex_source,
@@ -820,7 +821,8 @@ class FetchTests(unittest.TestCase):
         except PermissionError:
             self.skipTest("local sockets are not permitted in this sandbox")
         with origin:
-            origin_thread = threading.Thread(target=origin.handle_request)
+            origin.timeout = 1.0
+            origin_thread = threading.Thread(target=origin.handle_request, daemon=True)
             origin_thread.start()
             proc = subprocess.Popen(
                 [
@@ -968,7 +970,33 @@ class FetchTests(unittest.TestCase):
 
     def test_async_browser_pool_extension_mode_uses_persistent_context_pool(self):
         async def run():
+            started = 0
+            both_started = asyncio.Event()
+
+            class ConcurrentPage(AsyncFakePage):
+                async def goto(self, url, **kwargs):
+                    nonlocal started
+                    started += 1
+                    if started >= 2:
+                        both_started.set()
+                    await both_started.wait()
+                    return await super().goto(url, **kwargs)
+
+            class ConcurrentContext(AsyncFakeContext):
+                async def new_page(self):
+                    page = ConcurrentPage()
+                    self.pages.append(page)
+                    return page
+
+            class ConcurrentChromium(AsyncFakeChromium):
+                async def launch_persistent_context(self, user_data_dir, **kwargs):
+                    context = ConcurrentContext(self.browser)
+                    self.persistent_launch_args.append((user_data_dir, kwargs))
+                    self.persistent_contexts.append(context)
+                    return context
+
             playwright = AsyncFakePlaywright()
+            playwright.chromium = ConcurrentChromium()
             with install_fake_async_playwright(playwright):
                 async with AsyncBrowserPool(
                     proxy=None, concurrency=2, enable_extension=True
@@ -996,6 +1024,588 @@ class FetchTests(unittest.TestCase):
         )
         self.assertEqual(first.status, 200)
         self.assertEqual(second.status, 200)
+
+    def test_async_browser_pool_extension_mode_launches_slots_lazily(self):
+        async def run():
+            playwright = AsyncFakePlaywright()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=4, enable_extension=True
+                ) as pool:
+                    await pool.fetch("one.example", "https://one.example", 5)
+                    await pool.fetch("two.example", "https://two.example", 5)
+                return playwright
+
+        playwright = asyncio.run(run())
+
+        self.assertEqual(len(playwright.chromium.persistent_launch_args), 1)
+        self.assertTrue(playwright.chromium.persistent_contexts[0].closed)
+        self.assertTrue(playwright.stopped)
+
+    def test_async_browser_pool_extension_mode_recycles_context_and_deletes_profile_dir(
+        self,
+    ):
+        async def run():
+            playwright = AsyncFakePlaywright()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None,
+                    concurrency=1,
+                    enable_extension=True,
+                    max_fetches_per_context=2,
+                ) as pool:
+                    await pool.fetch("one.example", "https://one.example", 5)
+                    first_dir = Path(playwright.chromium.persistent_launch_args[0][0])
+                    self.assertTrue(first_dir.exists())
+                    await pool.fetch("two.example", "https://two.example", 5)
+                    self.assertTrue(playwright.chromium.persistent_contexts[0].closed)
+                    self.assertFalse(first_dir.exists())
+                    await pool.fetch("three.example", "https://three.example", 5)
+                    second_dir = Path(playwright.chromium.persistent_launch_args[1][0])
+                    self.assertTrue(second_dir.exists())
+                return playwright, first_dir, second_dir
+
+        playwright, first_dir, second_dir = asyncio.run(run())
+
+        self.assertEqual(len(playwright.chromium.persistent_launch_args), 2)
+        self.assertTrue(
+            all(context.closed for context in playwright.chromium.persistent_contexts)
+        )
+        self.assertFalse(first_dir.exists())
+        self.assertFalse(second_dir.exists())
+
+    def test_async_browser_pool_extension_mode_recycles_unhealthy_contexts(self):
+        async def run():
+            class FlakyPage(AsyncFakePage):
+                def __init__(self, fail_close=False, target_closed=False):
+                    super().__init__()
+                    self.fail_close = fail_close
+                    self.target_closed = target_closed
+
+                async def goto(self, url, **kwargs):
+                    if self.target_closed:
+                        raise RuntimeError(
+                            "Target page, context or browser has been closed"
+                        )
+                    return await super().goto(url, **kwargs)
+
+                async def close(self):
+                    if self.fail_close:
+                        raise RuntimeError("close failed")
+                    await super().close()
+
+            class FlakyContext(AsyncFakeContext):
+                def __init__(
+                    self,
+                    browser,
+                    *,
+                    fail_close=False,
+                    target_closed=False,
+                    fail_second_clear=False,
+                    mark_closed_after_first=False,
+                ):
+                    super().__init__(browser)
+                    self.fail_close = fail_close
+                    self.target_closed = target_closed
+                    self.fail_second_clear = fail_second_clear
+                    self.mark_closed_after_first = mark_closed_after_first
+                    self._is_closed = False
+
+                def is_closed(self):
+                    return self._is_closed
+
+                async def clear_cookies(self):
+                    self.cleared_cookies += 1
+                    if self.fail_second_clear and self.cleared_cookies >= 2:
+                        raise RuntimeError("context dead")
+
+                async def new_page(self):
+                    page = FlakyPage(
+                        fail_close=self.fail_close, target_closed=self.target_closed
+                    )
+                    self.pages.append(page)
+                    if self.mark_closed_after_first:
+                        self._is_closed = True
+                    return page
+
+            specs = [
+                {"fail_close": True},
+                {"target_closed": True},
+                {"mark_closed_after_first": True},
+                {"fail_second_clear": True},
+                {},
+            ]
+
+            class FlakyChromium(AsyncFakeChromium):
+                async def launch_persistent_context(self, user_data_dir, **kwargs):
+                    spec = specs.pop(0) if specs else {}
+                    context = FlakyContext(self.browser, **spec)
+                    self.persistent_launch_args.append((user_data_dir, kwargs))
+                    self.persistent_contexts.append(context)
+                    return context
+
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = FlakyChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None,
+                    concurrency=1,
+                    enable_extension=True,
+                    max_fetches_per_context=25,
+                ) as pool:
+                    # 1: page.close() raises -> recycled
+                    await pool.fetch("one.example", "https://one.example", 5)
+                    # 2: goto raises target-closed -> recycled
+                    await pool.fetch("two.example", "https://two.example", 5)
+                    # 3: context.is_closed() flips True -> recycled
+                    await pool.fetch("three.example", "https://three.example", 5)
+                    # 4: succeeds on context #4, then clear_cookies fails on fetch #5 -> replaced with context #5
+                    await pool.fetch("four.example", "https://four.example", 5)
+                    fifth = await pool.fetch("five.example", "https://five.example", 5)
+                return playwright, fifth
+
+        playwright, fifth = asyncio.run(run())
+
+        self.assertEqual(len(playwright.chromium.persistent_launch_args), 5)
+        self.assertEqual(fifth.status, 200)
+        self.assertIsNone(fifth.error)
+        self.assertTrue(
+            all(context.closed for context in playwright.chromium.persistent_contexts)
+        )
+        for profile_dir, _ in playwright.chromium.persistent_launch_args:
+            self.assertFalse(Path(profile_dir).exists())
+
+    def test_async_browser_pool_startup_error_fails_fast_without_retrying_launches(
+        self,
+    ):
+        class BrokenChromium(AsyncFakeChromium):
+            def __init__(self):
+                super().__init__()
+                self.attempts = 0
+
+            async def launch_persistent_context(self, user_data_dir, **kwargs):
+                self.attempts += 1
+                self.persistent_launch_args.append((user_data_dir, kwargs))
+                raise RuntimeError("cannot launch browser")
+
+        playwright = AsyncFakePlaywright()
+        playwright.chromium = BrokenChromium()
+
+        async def run():
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(proxy=None, concurrency=2) as pool:
+                    first = await pool.fetch("one.example", "https://one.example", 5)
+                    second = await pool.fetch("two.example", "https://two.example", 5)
+                return first, second
+
+        first, second = asyncio.run(run())
+
+        self.assertEqual(playwright.chromium.attempts, 1)
+        self.assertEqual(first.error, "cannot launch browser")
+        self.assertEqual(second.error, "cannot launch browser")
+        self.assertTrue(playwright.stopped)
+        for profile_dir, _ in playwright.chromium.persistent_launch_args:
+            self.assertFalse(Path(profile_dir).exists())
+
+    def test_async_browser_pool_closes_popup_pages_without_closing_anchor_page(self):
+        async def run():
+            anchor = AsyncFakePage()
+            anchor.url = "about:blank"
+            popup = AsyncFakePage()
+            popup.url = "https://ads.example/popup"
+
+            class PopupContext(AsyncFakeContext):
+                def __init__(self, browser):
+                    super().__init__(browser)
+                    self.pages = [anchor]
+
+                async def new_page(self):
+                    ctx = self
+
+                    class SpawningPage(AsyncFakePage):
+                        async def goto(self, url, **kwargs):
+                            ctx.pages.append(popup)
+                            return await super().goto(url, **kwargs)
+
+                    page = SpawningPage()
+                    self.pages.append(page)
+                    return page
+
+            class PopupChromium(AsyncFakeChromium):
+                async def launch_persistent_context(self, user_data_dir, **kwargs):
+                    context = PopupContext(self.browser)
+                    self.persistent_launch_args.append((user_data_dir, kwargs))
+                    self.persistent_contexts.append(context)
+                    return context
+
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = PopupChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
+                    result = await pool.fetch("example.com", "https://example.com", 5)
+                    self.assertFalse(anchor.closed)
+                    self.assertTrue(popup.closed)
+                    self.assertTrue(
+                        playwright.chromium.persistent_contexts[0].pages[1].closed
+                    )
+                return result
+
+        result = asyncio.run(run())
+        self.assertEqual(result.status, 200)
+
+    def test_async_browser_pool_raw_mode_recycles_browser_generations_safely(self):
+        async def run():
+            browsers = []
+            both_in_flight = asyncio.Event()
+            in_flight = 0
+
+            class BarrierPage(AsyncFakePage):
+                async def goto(self, url, **kwargs):
+                    nonlocal in_flight
+                    in_flight += 1
+                    if in_flight == 2:
+                        both_in_flight.set()
+                    if in_flight <= 2:
+                        await both_in_flight.wait()
+                    return await super().goto(url, **kwargs)
+
+            class BarrierContext(AsyncFakeContext):
+                async def new_page(self):
+                    page = BarrierPage()
+                    self.pages.append(page)
+                    return page
+
+            class GenBrowser(AsyncFakeBrowser):
+                async def new_context(self, **kwargs):
+                    context = BarrierContext(self)
+                    self.contexts.append((context, kwargs))
+                    return context
+
+            class MultiBrowserChromium(AsyncFakeChromium):
+                async def launch(self, **kwargs):
+                    browser = GenBrowser()
+                    self.launch_args.append(kwargs)
+                    browsers.append(browser)
+                    return browser
+
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = MultiBrowserChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None,
+                    concurrency=2,
+                    enable_extension=False,
+                    max_fetches_per_browser=2,
+                ) as pool:
+                    first, second = await asyncio.gather(
+                        pool.fetch("one.example", "https://one.example", 5),
+                        pool.fetch("two.example", "https://two.example", 5),
+                    )
+                    self.assertTrue(browsers[0].closed)
+                    third = await pool.fetch(
+                        "three.example", "https://three.example", 5
+                    )
+                    self.assertEqual(len(browsers), 2)
+                    self.assertFalse(browsers[1].closed)
+                return playwright, browsers, first, second, third
+
+        playwright, browsers, first, second, third = asyncio.run(run())
+
+        self.assertEqual(len(browsers), 2)
+        self.assertTrue(all(browser.closed for browser in browsers))
+        self.assertTrue(playwright.stopped)
+        self.assertEqual([first.status, second.status, third.status], [200, 200, 200])
+
+    def test_async_browser_pool_close_recovers_when_browser_close_raises(self):
+        async def run():
+            class BrokenCloseBrowser(AsyncFakeBrowser):
+                async def close(self):
+                    raise RuntimeError("browser already crashed")
+
+            class BrokenCloseContext(AsyncFakeContext):
+                async def close(self):
+                    raise RuntimeError("context already crashed")
+
+            raw_pw = AsyncFakePlaywright()
+            raw_pw.chromium.browser = BrokenCloseBrowser()
+            with install_fake_async_playwright(raw_pw):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=False
+                ) as pool:
+                    await pool.fetch("example.com", "https://example.com", 5)
+
+            ext_pw = AsyncFakePlaywright()
+
+            class BrokenExtChromium(AsyncFakeChromium):
+                async def launch_persistent_context(self, user_data_dir, **kwargs):
+                    context = BrokenCloseContext(self.browser)
+                    self.persistent_launch_args.append((user_data_dir, kwargs))
+                    self.persistent_contexts.append(context)
+                    return context
+
+            ext_pw.chromium = BrokenExtChromium()
+            with install_fake_async_playwright(ext_pw):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
+                    await pool.fetch("example.com", "https://example.com", 5)
+
+            return raw_pw, ext_pw
+
+        raw_pw, ext_pw = asyncio.run(run())
+
+        self.assertTrue(raw_pw.stopped)
+        self.assertTrue(ext_pw.stopped)
+        for profile_dir, _ in ext_pw.chromium.persistent_launch_args:
+            self.assertFalse(Path(profile_dir).exists())
+
+    def test_async_browser_pool_sets_service_workers_block_and_disk_cache_limit(self):
+        async def run():
+            ext_pw = AsyncFakePlaywright()
+            raw_pw = AsyncFakePlaywright()
+            with install_fake_async_playwright(ext_pw):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
+                    await pool.fetch("example.com", "https://example.com", 5)
+            with install_fake_async_playwright(raw_pw):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=False
+                ) as pool:
+                    await pool.fetch("example.com", "https://example.com", 5)
+            return ext_pw, raw_pw
+
+        ext_pw, raw_pw = asyncio.run(run())
+        ext_kwargs = ext_pw.chromium.persistent_launch_args[0][1]
+        raw_launch_kwargs = raw_pw.chromium.launch_args[0]
+        raw_ctx_kwargs = raw_pw.chromium.browser.contexts[0][1]
+
+        self.assertEqual(ext_kwargs["service_workers"], "block")
+        self.assertEqual(raw_ctx_kwargs["service_workers"], "block")
+        self.assertIn("--disk-cache-size=1", ext_kwargs["args"])
+        self.assertIn("--disk-cache-size=1", raw_launch_kwargs["args"])
+
+    def test_async_browser_capture_caps_transfer_bytes_total_bytes_document_and_counts(
+        self,
+    ):
+        from tech_scan.fetchers import browser_capture
+
+        huge_body_calls = []
+
+        class TrackingResponse(AsyncFakeBrowserResponse):
+            async def body(self):
+                huge_body_calls.append(self.url)
+                return await super().body()
+
+        class HeavyPage(AsyncFakePage):
+            async def goto(self, url, **kwargs):
+                doc = AsyncFakeBrowserResponse(
+                    url,
+                    "document",
+                    headers={"content-type": "text/html"},
+                    body=b"<html></html>",
+                )
+                responses = [
+                    doc,
+                    # Extension and data URLs must not consume quota
+                    TrackingResponse(
+                        "chrome-extension://ubol/script.js",
+                        "script",
+                        headers={"content-type": "application/javascript"},
+                        body=b"ext",
+                    ),
+                    # Declared Content-Length above transfer limit must skip body()
+                    TrackingResponse(
+                        "https://example.com/huge.js",
+                        "script",
+                        headers={
+                            "content-type": "application/javascript",
+                            "content-length": str(
+                                browser_capture.MAX_RESPONSE_TRANSFER_BYTES + 1
+                            ),
+                        },
+                        body=b"should-not-be-read",
+                    ),
+                ]
+                # 60 images (> MAX_NON_TEXT_RESOURCES=50) should not crowd out scripts
+                for idx in range(60):
+                    responses.append(
+                        AsyncFakeBrowserResponse(
+                            f"https://example.com/img/{idx}.png",
+                            "image",
+                            headers={"content-type": "image/png"},
+                            body=b"PNG",
+                        )
+                    )
+                # 10 scripts of 1 MiB each -> total budget is 8 MiB
+                chunk = b"a" * browser_capture.MAX_RESOURCE_BODY_BYTES
+                for idx in range(10):
+                    responses.append(
+                        TrackingResponse(
+                            f"https://example.com/js/{idx}.js",
+                            "script",
+                            headers={"content-type": "application/javascript"},
+                            body=chunk,
+                        )
+                    )
+                for response in responses:
+                    for handler in self.handlers.get("response", []):
+                        handler(response)
+                return doc
+
+            async def content(self):
+                return "x" * (browser_capture.MAX_DOCUMENT_BODY_BYTES + 1024)
+
+        class HeavyContext(AsyncFakeContext):
+            async def new_page(self):
+                page = HeavyPage()
+                self.pages.append(page)
+                return page
+
+        class HeavyBrowser(AsyncFakeBrowser):
+            async def new_context(self, **kwargs):
+                context = HeavyContext(self)
+                self.contexts.append((context, kwargs))
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium.browser = HeavyBrowser()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=False
+                ) as pool:
+                    return await pool.fetch("example.com", "https://example.com", 5)
+
+        result = asyncio.run(run())
+
+        self.assertEqual(len(result.body), browser_capture.MAX_DOCUMENT_BODY_BYTES)
+        self.assertNotIn("https://example.com/huge.js", huge_body_calls)
+        self.assertNotIn("chrome-extension://ubol/script.js", huge_body_calls)
+        by_url = {resource.url: resource for resource in result.resources}
+        self.assertIn("https://example.com/huge.js", by_url)
+        self.assertEqual(by_url["https://example.com/huge.js"].body, "")
+        self.assertIsNone(by_url["https://example.com/huge.js"].error)
+        images = [r for r in result.resources if r.kind == "image"]
+        self.assertEqual(len(images), browser_capture.MAX_NON_TEXT_RESOURCES)
+        scripts = [r for r in result.resources if r.kind == "script"]
+        # 1 huge.js + 10 js/*.js all preserved as metadata
+        self.assertEqual(len(scripts), 11)
+        total_script_bytes = sum(len(r.body.encode("utf-8")) for r in scripts)
+        self.assertLessEqual(
+            total_script_bytes, browser_capture.MAX_TOTAL_RESOURCE_BODY_BYTES
+        )
+
+    def test_async_browser_capture_post_goto_timeout_has_non_empty_error_and_recycles(
+        self,
+    ):
+        class HangingEvaluatePage(AsyncFakePage):
+            async def evaluate(self, script):
+                await asyncio.sleep(5)
+
+        class HangingContext(AsyncFakeContext):
+            async def new_page(self):
+                page = HangingEvaluatePage()
+                self.pages.append(page)
+                return page
+
+        class HangingChromium(AsyncFakeChromium):
+            async def launch_persistent_context(self, user_data_dir, **kwargs):
+                context = HangingContext(self.browser)
+                self.persistent_launch_args.append((user_data_dir, kwargs))
+                self.persistent_contexts.append(context)
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = HangingChromium()
+            with patch("tech_scan.fetchers.browser_capture.MIN_STEP_BUDGET", 0.05):
+                with install_fake_async_playwright(playwright):
+                    async with AsyncBrowserPool(
+                        proxy=None, concurrency=1, enable_extension=True
+                    ) as pool:
+                        result = await pool.fetch(
+                            "example.com", "https://example.com", 0.05
+                        )
+                        self.assertTrue(
+                            playwright.chromium.persistent_contexts[0].closed
+                        )
+                        return result
+
+        result = asyncio.run(run())
+
+        self.assertIsNone(result.status)
+        self.assertTrue(result.error)
+        self.assertIn("timed out", result.error or "")
+
+    def test_short_exception_falls_back_to_exception_type_name(self):
+        self.assertEqual(short_exception(TimeoutError()), "TimeoutError")
+        self.assertEqual(short_exception(RuntimeError("boom")), "boom")
+
+    def test_requests_streams_with_body_cap_and_closes_session_and_responses(self):
+        from tech_scan.fetchers import requests as req_mod
+
+        closed_responses = []
+        closed_sessions = []
+
+        class StreamingResponse:
+            def __init__(self, url, status_code, headers, chunks):
+                self.url = url
+                self.status_code = status_code
+                self.headers = headers
+                self.encoding = "utf-8"
+                self.cookies = []
+                self._chunks = chunks
+                self.chunks_read = 0
+
+            def iter_content(self, chunk_size=65536):
+                for chunk in self._chunks:
+                    self.chunks_read += 1
+                    yield chunk
+
+            def close(self):
+                closed_responses.append(self.url)
+
+        redirect_resp = StreamingResponse(
+            "https://example.com",
+            302,
+            {"location": "https://example.com/final"},
+            [b"redirect"],
+        )
+        # 5 chunks of 1 MiB -> should stop after 2 MiB (MAX_DOCUMENT_BODY_BYTES)
+        doc_resp = StreamingResponse(
+            "https://example.com/final",
+            200,
+            {"content-type": "text/html"},
+            [b"a" * (1024 * 1024) for _ in range(5)],
+        )
+
+        class TrackingSession:
+            def __init__(self):
+                self.responses = [redirect_resp, doc_resp]
+                self.stream_flags = []
+
+            def get(self, url, **kwargs):
+                self.stream_flags.append(kwargs.get("stream"))
+                return self.responses.pop(0)
+
+            def close(self):
+                closed_sessions.append(self)
+
+        session = TrackingSession()
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session", return_value=session
+        ):
+            result = fetch_requests("example.com", "https://example.com", 5, None)
+
+        self.assertEqual(session.stream_flags, [True, True])
+        self.assertEqual(len(result.body), req_mod.MAX_DOCUMENT_BODY_BYTES)
+        self.assertLessEqual(doc_resp.chunks_read, 3)
+        self.assertIn("https://example.com", closed_responses)
+        self.assertIn("https://example.com/final", closed_responses)
+        self.assertEqual(len(closed_sessions), 1)
 
     def test_async_browser_pool_applies_tls_options(self):
         async def run():

@@ -6,7 +6,8 @@ import os
 import queue
 import sys
 import threading
-from collections.abc import Mapping
+import time
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -25,10 +26,17 @@ ResultPrinter = Callable[[SchedulerResult], None]
 class WorkerMessage:
     error: BaseException | None = None
     result: SchedulerResult | None = None
-    done: bool = False
+    worker_done: bool = False
 
 
+@dataclass(frozen=True)
+class _FeedError:
+    exc: BaseException
+
+
+_STREAM_END = object()
 REQUEST_WORKER_JOIN_TIMEOUT = 0.2
+QUEUE_POLL_INTERVAL = 0.05
 
 
 def _log_interrupted(args: argparse.Namespace) -> None:
@@ -60,24 +68,36 @@ def _print_ready(
     print_result(result)
 
 
+def _is_target_sequence(targets: Iterable[str]) -> bool:
+    return isinstance(targets, Sequence) and not isinstance(targets, (str, bytes))
+
+
 class RequestScheduler:
     def __init__(
         self,
-        targets: list[str],
+        targets: Iterable[str],
         args: argparse.Namespace,
         providers_requested: list[str],
         provider_names: list[str],
         print_result: ResultPrinter,
     ):
-        self.targets = targets
         self.args = args
         self.providers_requested = providers_requested
         self.provider_names = provider_names
         self.print_result = print_result
         self.stop_event = threading.Event()
-        self.task_queue: queue.Queue[str | None] = queue.Queue()
-        self.result_queue: queue.Queue[WorkerMessage] = queue.Queue()
-        self.worker_count = min(args.concurrency, len(targets)) if targets else 0
+        self._main_exiting = threading.Event()
+        self._target_lock = threading.Lock()
+        self._target_iter = iter(targets)
+        concurrency = max(1, args.concurrency)
+        self.result_queue: queue.Queue[WorkerMessage] = queue.Queue(
+            maxsize=max(concurrency * 4, 32)
+        )
+        if _is_target_sequence(targets):
+            assert isinstance(targets, Sequence)
+            self.worker_count = min(concurrency, len(targets)) if targets else 0
+        else:
+            self.worker_count = concurrency
         self.workers = [
             threading.Thread(
                 target=self._worker,
@@ -88,13 +108,14 @@ class RequestScheduler:
         ]
 
     def run(self) -> int:
-        self._enqueue_targets()
+        if self.worker_count == 0:
+            return 0
         for worker in self.workers:
             worker.start()
 
-        completed = 0
+        finished_workers = 0
         try:
-            while completed < len(self.targets):
+            while finished_workers < self.worker_count:
                 try:
                     message = self.result_queue.get(timeout=0.1)
                 except queue.Empty:
@@ -105,12 +126,10 @@ class RequestScheduler:
                     self._request_stop()
                     self._join_workers()
                     raise message.error
-                if self.stop_event.is_set():
-                    continue
-                if message.result is not None:
+                if not self.stop_event.is_set() and message.result is not None:
                     _print_ready(self.args, message.result, self.print_result)
-                if message.done:
-                    completed += 1
+                if message.worker_done:
+                    finished_workers += 1
         except KeyboardInterrupt:
             _log_interrupted(self.args)
             self._request_stop()
@@ -119,22 +138,21 @@ class RequestScheduler:
         self._join_workers()
         return 0
 
-    def _enqueue_targets(self) -> None:
-        for target in self.targets:
-            self.task_queue.put(target)
-        self._enqueue_sentinels()
-
-    def _enqueue_sentinels(self) -> None:
-        for _ in range(self.worker_count):
-            self.task_queue.put(None)
+    def _next_target(self) -> str | None:
+        with self._target_lock:
+            if self.stop_event.is_set():
+                return None
+            return next(self._target_iter, None)
 
     def _worker(self) -> None:
-        providers = build_providers(self.providers_requested)
-        while not self.stop_event.is_set():
-            target = self.task_queue.get()
-            if target is None or self.stop_event.is_set():
-                return
-            try:
+        providers = None
+        try:
+            while not self.stop_event.is_set():
+                target = self._next_target()
+                if target is None or self.stop_event.is_set():
+                    return
+                if providers is None:
+                    providers = build_providers(self.providers_requested)
                 scan_input(
                     target,
                     self.args,
@@ -144,40 +162,41 @@ class RequestScheduler:
                     emit_result=self._emit_result,
                     providers=providers,
                 )
-                self._put_message(WorkerMessage(done=True))
-            except BaseException as exc:
-                if isinstance(exc, KeyboardInterrupt):
-                    self.stop_event.set()
-                    self._put_message(WorkerMessage(error=exc, done=True), force=True)
-                else:
-                    self._put_message(WorkerMessage(error=exc, done=True))
+        except BaseException as exc:
+            if isinstance(exc, KeyboardInterrupt):
+                self.stop_event.set()
+            self._put_message(WorkerMessage(error=exc), force=True)
+        finally:
+            self._put_message(WorkerMessage(worker_done=True), force=True)
 
     def _emit_result(self, result: SchedulerResult) -> None:
         self._put_message(WorkerMessage(result=result))
 
     def _put_message(self, message: WorkerMessage, force: bool = False) -> None:
-        if force or not self.stop_event.is_set():
-            self.result_queue.put(message)
+        while True:
+            if not force and self.stop_event.is_set():
+                return
+            if self._main_exiting.is_set():
+                return
+            try:
+                self.result_queue.put(message, timeout=QUEUE_POLL_INTERVAL)
+                return
+            except queue.Full:
+                continue
 
     def _request_stop(self) -> None:
         self.stop_event.set()
-        self._drain_pending_targets()
-        self._enqueue_sentinels()
-
-    def _drain_pending_targets(self) -> None:
-        while True:
-            try:
-                self.task_queue.get_nowait()
-            except queue.Empty:
-                return
+        self._main_exiting.set()
 
     def _join_workers(self) -> None:
+        deadline = time.monotonic() + REQUEST_WORKER_JOIN_TIMEOUT
         for worker in self.workers:
-            worker.join(timeout=REQUEST_WORKER_JOIN_TIMEOUT)
+            remaining = max(0.0, deadline - time.monotonic())
+            worker.join(timeout=remaining)
 
 
 def run_requests(
-    targets: list[str],
+    targets: Iterable[str],
     args: argparse.Namespace,
     providers_requested: list[str],
     provider_names: list[str],
@@ -193,16 +212,80 @@ def run_requests(
 
 
 async def run_browser_or_auto(
-    targets: list[str],
+    targets: Iterable[str],
     args: argparse.Namespace,
     providers_requested: list[str],
     provider_names: list[str],
     print_result: ResultPrinter,
 ) -> int:
-    semaphore = asyncio.Semaphore(args.concurrency)
-    tasks: list[asyncio.Task[None]] = []
+    concurrency = max(1, args.concurrency)
+    is_sequence = _is_target_sequence(targets)
+    if is_sequence:
+        assert isinstance(targets, Sequence)
+        if not targets:
+            return 0
+        worker_count = min(concurrency, len(targets))
+    else:
+        worker_count = concurrency
+
     shutdown_requested = False
+    stop_reading = threading.Event()
+    feeder: threading.Thread | None = None
     providers = build_providers(providers_requested)
+
+    if is_sequence:
+        target_iter = iter(targets)
+
+        async def next_target() -> str | None:
+            return next(target_iter, None)
+    else:
+        loop = asyncio.get_running_loop()
+        buffer_size = max(worker_count * 4, 32)
+        capacity = threading.Semaphore(buffer_size)
+        async_queue: asyncio.Queue[object] = asyncio.Queue()
+
+        def feed_targets() -> None:
+            feed_error: BaseException | None = None
+            try:
+                for item in targets:
+                    while not stop_reading.is_set():
+                        if capacity.acquire(timeout=QUEUE_POLL_INTERVAL):
+                            break
+                    if stop_reading.is_set():
+                        return
+                    try:
+                        loop.call_soon_threadsafe(async_queue.put_nowait, item)
+                    except RuntimeError:
+                        return
+            except BaseException as exc:
+                feed_error = exc
+            finally:
+                sentinel: object = (
+                    _FeedError(feed_error) if feed_error is not None else _STREAM_END
+                )
+                try:
+                    loop.call_soon_threadsafe(async_queue.put_nowait, sentinel)
+                except RuntimeError:
+                    pass
+
+        feeder = threading.Thread(
+            target=feed_targets,
+            name="tech-scan-target-feeder",
+            daemon=True,
+        )
+        feeder.start()
+
+        async def next_target() -> str | None:
+            item = await async_queue.get()
+            if item is _STREAM_END:
+                async_queue.put_nowait(_STREAM_END)
+                return None
+            if isinstance(item, _FeedError):
+                async_queue.put_nowait(_STREAM_END)
+                raise item.exc
+            capacity.release()
+            assert isinstance(item, str)
+            return item
 
     async with AsyncBrowserPool(
         args.proxy,
@@ -214,11 +297,12 @@ async def run_browser_or_auto(
         include_traceback=args.verbosity >= 2,
     ) as browser_pool:
 
-        async def run_target(target: str) -> None:
+        async def worker() -> None:
             nonlocal shutdown_requested
             try:
-                async with semaphore:
-                    if shutdown_requested:
+                while not shutdown_requested:
+                    target = await next_target()
+                    if target is None or shutdown_requested:
                         return
                     args._diagnostics.log(3, f"async scan start: target={target}")
                     await scan_input_async(
@@ -237,19 +321,33 @@ async def run_browser_or_auto(
                     args._diagnostics.log(3, f"async scan end: target={target}")
             except BaseException:
                 shutdown_requested = True
+                stop_reading.set()
                 raise
 
-        tasks = [asyncio.create_task(run_target(target)) for target in targets]
+        workers = [asyncio.create_task(worker()) for _ in range(worker_count)]
         try:
-            for task in asyncio.as_completed(tasks):
-                await task
+            for done in asyncio.as_completed(workers):
+                await done
         except (asyncio.CancelledError, KeyboardInterrupt):
             shutdown_requested = True
+            stop_reading.set()
             _log_interrupted(args)
-            for task in tasks:
+            for task in workers:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*workers, return_exceptions=True)
             return 130
+        except BaseException:
+            shutdown_requested = True
+            stop_reading.set()
+            for task in workers:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise
+        finally:
+            stop_reading.set()
+
+    if feeder is not None:
+        feeder.join(timeout=1.0)
     return 0
 
 

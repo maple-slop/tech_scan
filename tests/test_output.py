@@ -1814,6 +1814,110 @@ class OutputTests(unittest.TestCase):
             sanity_mock.assert_not_called()
             fetch_mock.assert_not_called()
 
+    def test_async_browser_scheduler_streams_large_input_with_bounded_workers(self):
+        active = 0
+        max_active = 0
+        seen = []
+
+        class FakeAsyncBrowserPool:
+            def __init__(self, *args, **kwargs):
+                self.closed = False
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                self.closed = True
+
+        async def fake_scan_input(
+            target,
+            args,
+            providers_requested,
+            provider_names,
+            browser_session=None,
+            emit_result=None,
+            providers=None,
+        ):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            try:
+                await asyncio.sleep(0)
+                seen.append(target)
+                result = {
+                    "input": target,
+                    "url": f"https://{target}/",
+                    "status": 200,
+                    "mode": "browser",
+                    "providers": ["builtin"],
+                    "cached": False,
+                    "technologies": [],
+                    "error": None,
+                }
+                if emit_result:
+                    emit_result(result)
+                return [result]
+            finally:
+                active -= 1
+
+        total_targets = 500
+        stdin_text = "".join(f"sub{i}.example\n" for i in range(total_targets))
+        with TemporaryDirectory() as tmpdir:
+            args = [
+                "scan",
+                "--db",
+                str(Path(tmpdir) / "results.db"),
+                "--mode",
+                "browser",
+                "--output",
+                "jsonl",
+                "--concurrency",
+                "4",
+            ]
+            with patch("tech_scan.scheduler.AsyncBrowserPool", FakeAsyncBrowserPool):
+                with patch(
+                    "tech_scan.scheduler.scan_input_async", side_effect=fake_scan_input
+                ):
+                    with patch("sys.stdin", io.StringIO(stdin_text)):
+                        stdout = io.StringIO()
+                        with redirect_stdout(stdout):
+                            self.assertEqual(main(args), 0)
+
+        self.assertEqual(len(seen), total_targets)
+        self.assertLessEqual(max_active, 4)
+        self.assertEqual(len(stdout.getvalue().splitlines()), total_targets)
+
+    def test_request_scheduler_streams_generator_with_lazy_provider_init(self):
+        build_calls = 0
+
+        def fake_build_providers(requested):
+            nonlocal build_calls
+            build_calls += 1
+            return [object()]
+
+        with TemporaryDirectory() as tmpdir:
+            args = [
+                "scan",
+                "--db",
+                str(Path(tmpdir) / "results.db"),
+                "--mode",
+                "requests",
+                "--output",
+                "jsonl",
+                "--concurrency",
+                "4",
+            ]
+            with patch(
+                "tech_scan.scheduler.build_providers", side_effect=fake_build_providers
+            ):
+                with patch("sys.stdin", io.StringIO("")):
+                    stdout = io.StringIO()
+                    with redirect_stdout(stdout):
+                        self.assertEqual(main(args), 0)
+
+        self.assertEqual(build_calls, 0)
+        self.assertEqual(stdout.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

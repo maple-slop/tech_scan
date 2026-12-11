@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from dataclasses import dataclass
 import inspect
+import time
 
 from tech_scan.diagnostics import Diagnostics, exception_with_traceback, short_exception
 from tech_scan.models import FetchResult, ResourceObservation
@@ -17,7 +19,17 @@ from .resources import (
 )
 
 
+MAX_DOCUMENT_BODY_BYTES = 2 * 1024 * 1024
 MAX_RESOURCE_BODY_BYTES = 1024 * 1024
+MAX_RESPONSE_TRANSFER_BYTES = 5 * 1024 * 1024
+MAX_TOTAL_RESOURCE_BODY_BYTES = 8 * 1024 * 1024
+MAX_TEXT_RESOURCES = 100
+MAX_NON_TEXT_RESOURCES = 50
+CLOSE_TIMEOUT = 5.0
+RESOURCE_BODY_TIMEOUT = 3.0
+MIN_STEP_BUDGET = 5.0
+MAX_STEP_BUDGET = 30.0
+
 TEXT_RESOURCE_TYPES = {"document", "script", "stylesheet", "xhr", "fetch"}
 TEXT_CONTENT_MARKERS = [
     "text/",
@@ -27,6 +39,20 @@ TEXT_CONTENT_MARKERS = [
     "html",
     "css",
 ]
+CLOSED_ERROR_MARKERS = (
+    "target closed",
+    "page closed",
+    "context closed",
+    "browser has been closed",
+    "target page, context or browser has been closed",
+    "connection closed",
+)
+
+
+@dataclass(slots=True)
+class BrowserCaptureOutcome:
+    fetch: FetchResult
+    healthy: bool = True
 
 
 def _value(obj: object, name: str, default: object = None) -> object:
@@ -67,6 +93,22 @@ def _is_text_resource(kind: str, headers: dict[str, str]) -> bool:
     )
 
 
+def _declared_content_length(headers: dict[str, str]) -> int | None:
+    raw = headers.get("content-length")
+    if not raw:
+        return None
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def _is_closed_error(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(marker in text for marker in CLOSED_ERROR_MARKERS)
+
+
 def _resource_id(kind: str, counters: dict[str, int]) -> str:
     index = counters.get(kind, 0)
     counters[kind] = index + 1
@@ -79,25 +121,75 @@ async def maybe_await(value: object) -> object:
     return value
 
 
+async def await_with_timeout(value: object, timeout: float, label: str) -> object:
+    if not inspect.isawaitable(value):
+        return value
+    if timeout <= 0:
+        if inspect.iscoroutine(value):
+            value.close()
+        raise TimeoutError(f"{label} timed out")
+    try:
+        return await asyncio.wait_for(value, timeout=timeout)
+    except TimeoutError as exc:
+        raise TimeoutError(f"{label} timed out") from exc
+
+
+def _limited_document_text(raw_content: str) -> str:
+    if len(raw_content) > MAX_DOCUMENT_BODY_BYTES:
+        raw_content = raw_content[:MAX_DOCUMENT_BODY_BYTES]
+    return limited_text_from_bytes_or_text(
+        None,
+        text=raw_content,
+        encoding="utf-8",
+        max_bytes=MAX_DOCUMENT_BODY_BYTES,
+    )
+
+
 async def _async_response_body(
     response: object,
     kind: str,
     headers: dict[str, str],
     diagnostics: Diagnostics | None = None,
+    *,
+    max_bytes: int = MAX_RESOURCE_BODY_BYTES,
+    timeout: float | None = None,
+    max_transfer_bytes: int | None = MAX_RESPONSE_TRANSFER_BYTES,
 ) -> tuple[str, str | None]:
     if not _is_text_resource(kind, headers):
         return "", None
+    content_length = _declared_content_length(headers)
+    if (
+        max_transfer_bytes is not None
+        and content_length is not None
+        and content_length > max_transfer_bytes
+    ):
+        if diagnostics:
+            diagnostics.log(
+                3,
+                f"browser resource body skipped: content-length={content_length} "
+                f"limit={max_transfer_bytes} url={str(_value(response, 'url', ''))}",
+            )
+        return "", None
     try:
-        raw = await maybe_await(_value(response, "body", b""))
+        body_value = _value(response, "body", b"")
+        if timeout is not None:
+            raw = await await_with_timeout(
+                body_value, timeout, "browser response.body()"
+            )
+        else:
+            raw = await maybe_await(body_value)
         if isinstance(raw, str):
             raw_bytes = raw.encode("utf-8", errors="replace")
         else:
             raw_bytes = bytes(raw or b"")
-        return limited_text_from_bytes_or_text(
-            raw_bytes,
-            encoding="utf-8",
-            max_bytes=MAX_RESOURCE_BODY_BYTES,
-        ), None
+        return (
+            limited_text_from_bytes_or_text(
+                raw_bytes,
+                encoding="utf-8",
+                max_bytes=max_bytes,
+            ),
+            None,
+        )
     except Exception as exc:
         if diagnostics:
             diagnostics.exception(
@@ -114,13 +206,16 @@ async def _async_resource_from_browser_response(
     parent_id: str | None,
     final_page_url: str,
     diagnostics: Diagnostics | None = None,
+    *,
+    max_body_bytes: int = MAX_RESOURCE_BODY_BYTES,
+    read_body: bool = True,
+    body_timeout: float | None = None,
 ) -> ResourceObservation | None:
     url = str(_value(response, "url", ""))
     if not _is_http_url(url):
         return None
     kind = _browser_resource_kind(response, final_page_url)
     headers = normalize_headers(_value(response, "headers", {}))
-    body, error = await _async_response_body(response, kind, headers, diagnostics)
     status = _value(response, "status", None)
     status_int = int(status) if status is not None else None
     if kind == "redirect":
@@ -133,6 +228,17 @@ async def _async_resource_from_browser_response(
             cookies={},
             parent_id=parent_id,
         )
+    if read_body and max_body_bytes > 0:
+        body, error = await _async_response_body(
+            response,
+            kind,
+            headers,
+            diagnostics,
+            max_bytes=max_body_bytes,
+            timeout=body_timeout,
+        )
+    else:
+        body, error = "", None
     return make_resource(
         resource_id=resource_id,
         parent_id=parent_id,
@@ -259,6 +365,10 @@ async def _install_cdp_redirect_guard(
     return cdp
 
 
+def _step_budget(timeout: float) -> float:
+    return min(max(float(timeout), MIN_STEP_BUDGET), MAX_STEP_BUDGET)
+
+
 async def capture_browser_page(
     context: object,
     target_input: str,
@@ -266,25 +376,55 @@ async def capture_browser_page(
     timeout: float,
     diagnostics: Diagnostics | None = None,
     include_traceback: bool = False,
-) -> FetchResult:
+) -> BrowserCaptureOutcome:
     blocked_redirect: dict[str, str] = {}
     pending_tasks: set[asyncio.Task[object]] = set()
+    observed_responses: list[object] = []
+    initial_pages: list[object] = list(getattr(context, "pages", []))
+    initial_page_ids = {id(existing_page) for existing_page in initial_pages}
     page = None
     cdp = None
+    healthy = True
+    phase = "setup"
+    result: FetchResult | None = None
+    step_budget = _step_budget(timeout)
+    text_response_count = 0
+    non_text_response_count = 0
+
     try:
-        page = await context.new_page()
-        observed_responses: list[object] = []
+        page = await await_with_timeout(
+            context.new_page(), step_budget, "browser context.new_page()"
+        )
 
         def record_response(response: object) -> None:
-            observed_responses.append(response)
+            nonlocal text_response_count, non_text_response_count
+            response_url = str(_value(response, "url", ""))
+            if not _is_http_url(response_url):
+                return
+            kind = _browser_resource_kind(response)
+            if kind == "redirect":
+                observed_responses.append(response)
+                return
+            headers = normalize_headers(_value(response, "headers", {}))
+            if _is_text_resource(kind, headers):
+                if text_response_count < MAX_TEXT_RESOURCES:
+                    text_response_count += 1
+                    observed_responses.append(response)
+            elif non_text_response_count < MAX_NON_TEXT_RESOURCES:
+                non_text_response_count += 1
+                observed_responses.append(response)
 
-        cdp = await _install_cdp_redirect_guard(
-            context,
-            page,
-            url,
-            blocked_redirect,
-            pending_tasks,
-            diagnostics,
+        cdp = await await_with_timeout(
+            _install_cdp_redirect_guard(
+                context,
+                page,
+                url,
+                blocked_redirect,
+                pending_tasks,
+                diagnostics,
+            ),
+            step_budget,
+            "browser CDP redirect guard setup",
         )
         if cdp is None:
 
@@ -309,12 +449,24 @@ async def capture_browser_page(
                     return
                 await route.continue_()
 
-            await page.route("**/*", limit_main_frame_redirects)
+            await await_with_timeout(
+                page.route("**/*", limit_main_frame_redirects),
+                step_budget,
+                "browser page.route()",
+            )
 
         page.on("response", record_response)
+        phase = "goto"
         response = await page.goto(
             url, wait_until="networkidle", timeout=timeout * 1000
         )
+
+        phase = "extract"
+        deadline = time.monotonic() + step_budget
+
+        def remaining() -> float:
+            return deadline - time.monotonic()
+
         headers: Mapping[object, object] = response.headers if response else {}
         status = response.status if response else None
         page_url = str(_value(page, "url", "") or "")
@@ -337,12 +489,14 @@ async def capture_browser_page(
                     "document",
                     normalize_headers(headers),
                     diagnostics,
+                    max_bytes=MAX_DOCUMENT_BODY_BYTES,
+                    timeout=remaining(),
                 )
                 globals_result: list[str] = []
                 script_srcs: list[str] = []
             else:
                 blocked_target = blocked_redirect.get("url") or page_url
-                return FetchResult(
+                result = FetchResult(
                     input=target_input,
                     url=url,
                     final_url=None,
@@ -355,80 +509,109 @@ async def capture_browser_page(
                 )
         else:
             final_url = page_url
-            body = await page.content()
+            raw_content = await await_with_timeout(
+                page.content(), remaining(), "browser page.content()"
+            )
+            body = _limited_document_text(str(raw_content or ""))
             globals_result = list(
-                await page.evaluate(
-                    """() => Object.keys(window).filter((k) =>
-                        /React|Preact|Vue|Angular|__NEXT|__NUXT|Svelte|jQuery|webpack|Alpine|Astro|htmx|Qwik|Polymer|__remixContext|Solid|_\\$HY|_\\$PROXY|Sfjs|_rails_loaded|Joomla|jcomments|Liferay|Mage|VarienForm|SitecoreUtilities|Umbraco|UC_|Webflow/i.test(k)
-                    )"""
+                await await_with_timeout(
+                    page.evaluate(
+                        """() => Object.keys(window).filter((k) =>
+                            /React|Preact|Vue|Angular|__NEXT|__NUXT|Svelte|jQuery|webpack|Alpine|Astro|htmx|Qwik|Polymer|__remixContext|Solid|_\\$HY|_\\$PROXY|Sfjs|_rails_loaded|Joomla|jcomments|Liferay|Mage|VarienForm|SitecoreUtilities|Umbraco|UC_|Webflow/i.test(k)
+                        )"""
+                    ),
+                    remaining(),
+                    "browser page.evaluate(globals)",
                 )
                 or []
             )
             script_srcs = list(
-                await page.evaluate(
-                    """() => Array.from(document.scripts)
-                        .map((script) => script.src)
-                        .filter(Boolean)"""
+                await await_with_timeout(
+                    page.evaluate(
+                        """() => Array.from(document.scripts)
+                            .map((script) => script.src)
+                            .filter(Boolean)"""
+                    ),
+                    remaining(),
+                    "browser page.evaluate(scripts)",
                 )
                 or []
             )
-        cookies = {
-            cookie["name"]: cookie.get("value", "")
-            for cookie in await context.cookies()
-        }
-        document = make_resource(
-            resource_id="document:0",
-            kind="document",
-            url=url,
-            final_url=final_url,
-            status=status,
-            headers=headers,
-            cookies=cookies,
-            body=body or "",
-        )
-        resources_list = [document]
-        counters: dict[str, int] = {"document": 1}
-        for observed in observed_responses:
-            observed_url = str(_value(observed, "url", ""))
-            observed_kind = _browser_resource_kind(observed, final_url)
-            if observed_kind == "document" and observed_url == final_url:
-                continue
-            resource = await _async_resource_from_browser_response(
-                _resource_id(observed_kind, counters),
-                observed,
-                document.id,
-                final_url,
-                diagnostics,
+
+        if result is None:
+            raw_cookies = await await_with_timeout(
+                context.cookies(), remaining(), "browser context.cookies()"
             )
-            if resource is not None:
-                resources_list.append(resource)
-                if diagnostics:
-                    diagnostics.log(
-                        3,
-                        f"browser resource observed: kind={resource.kind} "
-                        f"status={resource.status} url={resource.url}",
-                    )
-        if diagnostics:
-            diagnostics.log(
-                3,
-                f"async browser fetch end: {url} status={document.status} "
-                f"final_url={document.final_url} resources={len(resources_list)}",
+            cookies = {
+                cookie["name"]: cookie.get("value", "")
+                for cookie in (raw_cookies or [])
+            }
+            document = make_resource(
+                resource_id="document:0",
+                kind="document",
+                url=url,
+                final_url=final_url,
+                status=status,
+                headers=headers,
+                cookies=cookies,
+                body=body or "",
             )
-        return FetchResult(
-            input=target_input,
-            url=document.url,
-            final_url=document.final_url,
-            status=document.status,
-            headers=document.headers,
-            cookies=document.cookies,
-            body=document.body,
-            mode="browser",
-            browser_globals=globals_result,
-            script_srcs=script_srcs,
-            resources=resources_list,
-            primary_resource_id=document.id,
-        )
+            resources_list = [document]
+            counters: dict[str, int] = {"document": 1}
+            total_resource_bytes = 0
+            for observed in observed_responses:
+                observed_url = str(_value(observed, "url", ""))
+                observed_kind = _browser_resource_kind(observed, final_url)
+                if observed_kind == "document" and observed_url == final_url:
+                    continue
+                rem = remaining()
+                budget_left = MAX_TOTAL_RESOURCE_BODY_BYTES - total_resource_bytes
+                read_body = rem > 0 and budget_left > 0
+                resource = await _async_resource_from_browser_response(
+                    _resource_id(observed_kind, counters),
+                    observed,
+                    document.id,
+                    final_url,
+                    diagnostics,
+                    max_body_bytes=min(MAX_RESOURCE_BODY_BYTES, max(0, budget_left)),
+                    read_body=read_body,
+                    body_timeout=min(rem, RESOURCE_BODY_TIMEOUT) if read_body else None,
+                )
+                if resource is not None:
+                    if resource.body:
+                        total_resource_bytes += len(resource.body.encode("utf-8"))
+                    resources_list.append(resource)
+                    if diagnostics:
+                        diagnostics.log(
+                            3,
+                            f"browser resource observed: kind={resource.kind} "
+                            f"status={resource.status} url={resource.url}",
+                        )
+            if diagnostics:
+                diagnostics.log(
+                    3,
+                    f"async browser fetch end: {url} status={document.status} "
+                    f"final_url={document.final_url} resources={len(resources_list)}",
+                )
+            result = FetchResult(
+                input=target_input,
+                url=document.url,
+                final_url=document.final_url,
+                status=document.status,
+                headers=document.headers,
+                cookies=document.cookies,
+                body=document.body,
+                mode="browser",
+                browser_globals=globals_result,
+                script_srcs=script_srcs,
+                resources=resources_list,
+                primary_resource_id=document.id,
+            )
     except Exception as exc:
+        if _is_closed_error(exc) or (
+            isinstance(exc, TimeoutError) and phase in {"setup", "extract"}
+        ):
+            healthy = False
         if diagnostics:
             diagnostics.exception(2, f"browser fetch failed: {url}", exc)
         error_text = (
@@ -439,7 +622,7 @@ async def capture_browser_page(
             error_text = (
                 exception_with_traceback(exc, message) if include_traceback else message
             )
-        return FetchResult(
+        result = FetchResult(
             input=target_input,
             url=url,
             final_url=None,
@@ -451,14 +634,55 @@ async def capture_browser_page(
             error=error_text,
         )
     finally:
-        for task in list(pending_tasks):
-            task.cancel()
-        if pending_tasks:
-            await asyncio.gather(*list(pending_tasks), return_exceptions=True)
-        if cdp is not None and hasattr(cdp, "detach"):
-            try:
-                await maybe_await(cdp.detach())
-            except Exception:
-                pass
-        if page is not None and hasattr(page, "close"):
-            await maybe_await(page.close())
+        try:
+            for task in list(pending_tasks):
+                task.cancel()
+            if pending_tasks:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*list(pending_tasks), return_exceptions=True),
+                        timeout=CLOSE_TIMEOUT,
+                    )
+                except Exception:
+                    healthy = False
+            if cdp is not None and hasattr(cdp, "detach"):
+                try:
+                    await await_with_timeout(
+                        cdp.detach(), CLOSE_TIMEOUT, "browser cdp.detach()"
+                    )
+                except Exception:
+                    pass
+            if page is not None and hasattr(page, "close"):
+                try:
+                    await await_with_timeout(
+                        page.close(), CLOSE_TIMEOUT, "browser page.close()"
+                    )
+                except Exception:
+                    healthy = False
+            extra_pages = [
+                candidate
+                for candidate in list(getattr(context, "pages", []))
+                if id(candidate) not in initial_page_ids and candidate is not page
+            ]
+            for extra_page in extra_pages:
+                is_closed = getattr(extra_page, "is_closed", None)
+                if callable(is_closed):
+                    try:
+                        if is_closed():
+                            continue
+                    except Exception:
+                        pass
+                close_fn = getattr(extra_page, "close", None)
+                if callable(close_fn):
+                    try:
+                        await await_with_timeout(
+                            close_fn(), CLOSE_TIMEOUT, "browser popup page.close()"
+                        )
+                    except Exception:
+                        healthy = False
+        finally:
+            observed_responses.clear()
+            initial_pages.clear()
+
+    assert result is not None
+    return BrowserCaptureOutcome(fetch=result, healthy=healthy)

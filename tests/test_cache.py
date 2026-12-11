@@ -593,6 +593,24 @@ class CacheTests(unittest.TestCase):
                         )
                     )
 
+    def test_cache_set_returns_record_without_deserializing_observation(self):
+        with TemporaryDirectory() as tmpdir:
+            with CacheStore(Path(tmpdir) / "results.db") as cache:
+                fetch = make_fetch()
+                with patch(
+                    "tech_scan.cache.json.loads",
+                    side_effect=AssertionError("should not deserialize on set"),
+                ):
+                    record = cache.set(
+                        "https://example.com", "requests", None, fetch, "default"
+                    )
+
+                self.assertIsNotNone(record)
+                assert record is not None
+                self.assertIs(record.observation, fetch)
+                self.assertGreater(record.created_at, 0)
+                self.assertEqual(record.updated_at, record.created_at)
+
 
 if __name__ == "__main__":
     unittest.main()

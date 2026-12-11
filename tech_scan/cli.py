@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Iterator
 import io
 import os
 import sys
@@ -220,8 +221,7 @@ def print_result(result: ScanResult, output: str, color: bool) -> None:
         print(flush=True)
 
 
-def _read_stdin_targets(stream: Any, diagnostics: Diagnostics) -> list[str]:
-    targets: list[str] = []
+def _iter_stdin_targets(stream: Any, diagnostics: Diagnostics) -> Iterator[str]:
     if isinstance(stream, io.TextIOBase) and hasattr(stream, "buffer"):
         for raw_line in stream.buffer:
             try:
@@ -234,14 +234,13 @@ def _read_stdin_targets(stream: Any, diagnostics: Diagnostics) -> list[str]:
                 continue
             target = line.strip()
             if target:
-                targets.append(target)
-        return targets
+                yield target
+        return
 
     for line in stream:
         target = line.strip()
         if target:
-            targets.append(target)
-    return targets
+            yield target
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -278,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
 
-    targets = _read_stdin_targets(sys.stdin, args._diagnostics)
+    targets = _iter_stdin_targets(sys.stdin, args._diagnostics)
     needs_async_browser_scheduler = (
         args.mode in {"browser", "auto"} and args.cache != "only"
     )
