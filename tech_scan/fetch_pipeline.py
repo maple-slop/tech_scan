@@ -125,7 +125,12 @@ class FetchExecutor:
         return resolved.observation, resolved.cache
 
     async def resolve(
-        self, source: str, raw_target: str, target: str
+        self,
+        source: str,
+        raw_target: str,
+        target: str,
+        *,
+        skip_sanity: bool = False,
     ) -> ResolvedObservation:
         cache_policy = getattr(self.args, "cache", "use")
         if cache_policy == "only":
@@ -156,7 +161,9 @@ class FetchExecutor:
         elif cache_policy == "off":
             self.diagnostics.log(3, f"cache disabled: target={target} source={source}")
 
-        observation = await self._live_fetch(source, raw_target, target)
+        observation = await self._live_fetch(
+            source, raw_target, target, skip_sanity=skip_sanity
+        )
         cache = self._write_cache(source, target, observation)
         return ResolvedObservation(observation, source, cache, network_used=True)
 
@@ -246,22 +253,33 @@ class FetchExecutor:
         )
 
     async def _live_fetch(
-        self, source: str, raw_target: str, target: str
+        self,
+        source: str,
+        raw_target: str,
+        target: str,
+        *,
+        skip_sanity: bool = False,
     ) -> FetchObservation:
-        sanity = await self.run_blocking(
-            check_target_ports,
-            raw_target,
-            target,
-            getattr(self.args, "sanity_timeout", 1.0),
-            diagnostics=self.diagnostics,
-            include_traceback=self.diagnostics.enabled(2),
-        )
-        if not sanity.ok:
+        if skip_sanity:
             self.diagnostics.log(
-                1,
-                f"sanity skip fetcher: target={target} source={source} status={sanity.status}",
+                3,
+                f"sanity check skipped (already verified): target={target} source={source}",
             )
-            return _sanity_observation(raw_target, target, source, sanity.error)
+        else:
+            sanity = await self.run_blocking(
+                check_target_ports,
+                raw_target,
+                target,
+                getattr(self.args, "sanity_timeout", 1.0),
+                diagnostics=self.diagnostics,
+                include_traceback=self.diagnostics.enabled(2),
+            )
+            if not sanity.ok:
+                self.diagnostics.log(
+                    1,
+                    f"sanity skip fetcher: target={target} source={source} status={sanity.status}",
+                )
+                return _sanity_observation(raw_target, target, source, sanity.error)
 
         started = time.perf_counter()
         self.diagnostics.log(3, f"fetch start: target={target} source={source}")

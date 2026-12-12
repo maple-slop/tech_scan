@@ -27,6 +27,9 @@ MAX_TEXT_RESOURCES = 100
 MAX_NON_TEXT_RESOURCES = 50
 CLOSE_TIMEOUT = 5.0
 RESOURCE_BODY_TIMEOUT = 3.0
+NETWORKIDLE_SETTLE_TIMEOUT = 3.0
+MIN_SETTLE_REMAINING = 0.1
+EXTRACT_NAV_RETRY_TIMEOUT = 2.0
 MIN_STEP_BUDGET = 5.0
 MAX_STEP_BUDGET = 30.0
 
@@ -107,6 +110,40 @@ def _declared_content_length(headers: dict[str, str]) -> int | None:
 def _is_closed_error(exc: BaseException) -> bool:
     text = str(exc).lower()
     return any(marker in text for marker in CLOSED_ERROR_MARKERS)
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    return isinstance(exc, TimeoutError) or type(exc).__name__ == "TimeoutError"
+
+
+def _is_navigating_error(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return (
+        "because the page is navigating" in text
+        or "execution context was destroyed" in text
+    )
+
+
+def _is_main_frame_document_response(
+    response: object, page: object, start_url: str
+) -> bool:
+    response_url = str(_value(response, "url", ""))
+    if not _is_http_url(response_url) or not same_hostname(start_url, response_url):
+        return False
+    if _browser_resource_kind(response) != "document":
+        return False
+    request = _value(response, "request")
+    main_frame = getattr(page, "main_frame", None)
+    if request is not None and main_frame is not None:
+        try:
+            frame = getattr(request, "frame", None)
+            if callable(frame):
+                frame = frame()
+        except Exception:
+            return False
+        if frame is not None and frame != main_frame:
+            return False
+    return True
 
 
 def _resource_id(kind: str, counters: dict[str, int]) -> str:
@@ -390,6 +427,7 @@ async def capture_browser_page(
     step_budget = _step_budget(timeout)
     text_response_count = 0
     non_text_response_count = 0
+    latest_main_document_response: object | None = None
 
     try:
         page = await await_with_timeout(
@@ -398,9 +436,14 @@ async def capture_browser_page(
 
         def record_response(response: object) -> None:
             nonlocal text_response_count, non_text_response_count
+            nonlocal latest_main_document_response
             response_url = str(_value(response, "url", ""))
             if not _is_http_url(response_url):
                 return
+            if page is not None and _is_main_frame_document_response(
+                response, page, url
+            ):
+                latest_main_document_response = response
             kind = _browser_resource_kind(response)
             if kind == "redirect":
                 observed_responses.append(response)
@@ -456,10 +499,54 @@ async def capture_browser_page(
             )
 
         page.on("response", record_response)
+        nav_deadline = time.monotonic() + float(timeout)
         phase = "goto"
         response = await page.goto(
-            url, wait_until="networkidle", timeout=timeout * 1000
+            url, wait_until="domcontentloaded", timeout=timeout * 1000
         )
+
+        phase = "settle"
+        initial_page_url = str(_value(page, "url", "") or "")
+        can_settle = (
+            hasattr(page, "wait_for_load_state")
+            and not blocked_redirect.get("url")
+            and not initial_page_url.startswith("chrome-error://")
+            and not (
+                _is_http_url(initial_page_url)
+                and not same_hostname(url, initial_page_url)
+            )
+        )
+        if can_settle:
+            remaining_nav = nav_deadline - time.monotonic()
+            if remaining_nav >= MIN_SETTLE_REMAINING:
+                settle_timeout = min(remaining_nav, NETWORKIDLE_SETTLE_TIMEOUT)
+                try:
+                    await page.wait_for_load_state(
+                        "networkidle", timeout=settle_timeout * 1000
+                    )
+                except Exception as exc:
+                    if _is_closed_error(exc):
+                        raise
+                    if _is_timeout_error(exc):
+                        if diagnostics:
+                            diagnostics.log(
+                                3,
+                                f"browser networkidle settle timed out after "
+                                f"{settle_timeout:.2f}s; continuing: {url}",
+                            )
+                    elif blocked_redirect.get("url") and (
+                        latest_main_document_response is not None
+                        or (
+                            response is not None
+                            and _is_http_url(str(_value(response, "url", "") or ""))
+                            and same_hostname(
+                                url, str(_value(response, "url", "") or "")
+                            )
+                        )
+                    ):
+                        pass
+                    else:
+                        raise
 
         phase = "extract"
         deadline = time.monotonic() + step_budget
@@ -467,76 +554,114 @@ async def capture_browser_page(
         def remaining() -> float:
             return deadline - time.monotonic()
 
-        headers: Mapping[object, object] = response.headers if response else {}
-        status = response.status if response else None
-        page_url = str(_value(page, "url", "") or "")
-        response_url = (
-            str(_value(response, "url", "") or "") if response is not None else ""
-        )
-        is_chrome_error = page_url.startswith("chrome-error://")
+        active_response: object | None = None
+        headers: Mapping[object, object] = {}
+        status: int | None = None
+        final_url = ""
+        body = ""
+        globals_result: list[str] = []
+        script_srcs: list[str] = []
 
-        if is_chrome_error or (
-            _is_http_url(page_url) and not same_hostname(url, page_url)
-        ):
-            if (
-                response is not None
-                and _is_http_url(response_url)
-                and same_hostname(url, response_url)
-            ):
-                final_url = response_url
-                body, _ = await _async_response_body(
-                    response,
-                    "document",
-                    normalize_headers(headers),
-                    diagnostics,
-                    max_bytes=MAX_DOCUMENT_BODY_BYTES,
-                    timeout=remaining(),
-                )
-                globals_result: list[str] = []
-                script_srcs: list[str] = []
-            else:
-                blocked_target = blocked_redirect.get("url") or page_url
-                result = FetchResult(
-                    input=target_input,
-                    url=url,
-                    final_url=None,
-                    status=None,
-                    headers={},
-                    cookies={},
-                    body="",
-                    mode="browser",
-                    error=f"blocked cross-host redirect to {blocked_target}",
-                )
-        else:
-            final_url = page_url
-            raw_content = await await_with_timeout(
-                page.content(), remaining(), "browser page.content()"
+        for attempt in range(2):
+            active_response = latest_main_document_response or response
+            headers = active_response.headers if active_response else {}
+            status = active_response.status if active_response else None
+            page_url = str(_value(page, "url", "") or "")
+            response_url = (
+                str(_value(active_response, "url", "") or "")
+                if active_response is not None
+                else ""
             )
-            body = _limited_document_text(str(raw_content or ""))
-            globals_result = list(
-                await await_with_timeout(
-                    page.evaluate(
-                        """() => Object.keys(window).filter((k) =>
-                            /React|Preact|Vue|Angular|__NEXT|__NUXT|Svelte|jQuery|webpack|Alpine|Astro|htmx|Qwik|Polymer|__remixContext|Solid|_\\$HY|_\\$PROXY|Sfjs|_rails_loaded|Joomla|jcomments|Liferay|Mage|VarienForm|SitecoreUtilities|Umbraco|UC_|Webflow/i.test(k)
-                        )"""
-                    ),
-                    remaining(),
-                    "browser page.evaluate(globals)",
-                )
-                or []
-            )
-            script_srcs = list(
-                await await_with_timeout(
-                    page.evaluate(
-                        """() => Array.from(document.scripts)
-                            .map((script) => script.src)
-                            .filter(Boolean)"""
-                    ),
-                    remaining(),
-                    "browser page.evaluate(scripts)",
-                )
-                or []
-            )
+            is_chrome_error = page_url.startswith("chrome-error://")
+
+            try:
+                if is_chrome_error or (
+                    _is_http_url(page_url) and not same_hostname(url, page_url)
+                ):
+                    if (
+                        active_response is not None
+                        and _is_http_url(response_url)
+                        and same_hostname(url, response_url)
+                    ):
+                        final_url = response_url
+                        body, _ = await _async_response_body(
+                            active_response,
+                            "document",
+                            normalize_headers(headers),
+                            diagnostics,
+                            max_bytes=MAX_DOCUMENT_BODY_BYTES,
+                            timeout=remaining(),
+                        )
+                        globals_result = []
+                        script_srcs = []
+                    else:
+                        blocked_target = blocked_redirect.get("url") or page_url
+                        result = FetchResult(
+                            input=target_input,
+                            url=url,
+                            final_url=None,
+                            status=None,
+                            headers={},
+                            cookies={},
+                            body="",
+                            mode="browser",
+                            error=f"blocked cross-host redirect to {blocked_target}",
+                        )
+                else:
+                    final_url = page_url
+                    raw_content = await await_with_timeout(
+                        page.content(), remaining(), "browser page.content()"
+                    )
+                    body = _limited_document_text(str(raw_content or ""))
+                    globals_result = list(
+                        await await_with_timeout(
+                            page.evaluate(
+                                """() => Object.keys(window).filter((k) =>
+                                    /React|Preact|Vue|Angular|__NEXT|__NUXT|Svelte|jQuery|webpack|Alpine|Astro|htmx|Qwik|Polymer|__remixContext|Solid|_\\$HY|_\\$PROXY|Sfjs|_rails_loaded|Joomla|jcomments|Liferay|Mage|VarienForm|SitecoreUtilities|Umbraco|UC_|Webflow/i.test(k)
+                                )"""
+                            ),
+                            remaining(),
+                            "browser page.evaluate(globals)",
+                        )
+                        or []
+                    )
+                    script_srcs = list(
+                        await await_with_timeout(
+                            page.evaluate(
+                                """() => Array.from(document.scripts)
+                                    .map((script) => script.src)
+                                    .filter(Boolean)"""
+                            ),
+                            remaining(),
+                            "browser page.evaluate(scripts)",
+                        )
+                        or []
+                    )
+                break
+            except Exception as exc:
+                if (
+                    attempt == 0
+                    and not _is_closed_error(exc)
+                    and _is_navigating_error(exc)
+                    and hasattr(page, "wait_for_load_state")
+                ):
+                    rem = remaining()
+                    if rem >= MIN_SETTLE_REMAINING:
+                        retry_timeout = min(rem, EXTRACT_NAV_RETRY_TIMEOUT)
+                        try:
+                            await page.wait_for_load_state(
+                                "domcontentloaded", timeout=retry_timeout * 1000
+                            )
+                        except Exception as wait_exc:
+                            if _is_closed_error(wait_exc):
+                                raise
+                            if not (
+                                _is_timeout_error(wait_exc)
+                                or blocked_redirect.get("url")
+                            ):
+                                raise
+                        continue
+                raise
 
         if result is None:
             raw_cookies = await await_with_timeout(
@@ -562,7 +687,9 @@ async def capture_browser_page(
             for observed in observed_responses:
                 observed_url = str(_value(observed, "url", ""))
                 observed_kind = _browser_resource_kind(observed, final_url)
-                if observed_kind == "document" and observed_url == final_url:
+                if observed is active_response or (
+                    observed_kind == "document" and observed_url == final_url
+                ):
                     continue
                 rem = remaining()
                 budget_left = MAX_TOTAL_RESOURCE_BODY_BYTES - total_resource_bytes

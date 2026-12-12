@@ -671,6 +671,82 @@ class CliCacheTests(unittest.TestCase):
             self.assertIn("auto switching fetcher", stderr.getvalue())
             self.assertIn("reason=blocking-status-403", stderr.getvalue())
 
+    def test_auto_mode_live_fallback_runs_sanity_once_across_cache_policies(self):
+        rendered = FetchResult(
+            input="example.com",
+            url="https://example.com",
+            final_url="https://example.com",
+            status=200,
+            headers={"server": "example"},
+            cookies={},
+            body="<html><body>Rendered</body></html>",
+            mode="browser",
+        )
+        blocked = FetchResult(
+            input="example.com",
+            url="https://example.com",
+            final_url="https://example.com",
+            status=403,
+            headers={},
+            cookies={},
+            body="blocked",
+            mode="requests",
+        )
+        errored = FetchResult(
+            input="example.com",
+            url="https://example.com",
+            final_url=None,
+            status=None,
+            headers={},
+            cookies={},
+            body="",
+            mode="requests",
+            error="read timed out",
+        )
+
+        for cache_policy, req_fetch in [
+            ("use", blocked),
+            ("refresh", blocked),
+            ("off", blocked),
+            ("off", errored),
+        ]:
+            with self.subTest(cache=cache_policy, error=req_fetch.error):
+                with TemporaryDirectory() as tmpdir:
+                    db = Path(tmpdir) / "results.db"
+                    self.sanity_mock.reset_mock()
+                    with patch(
+                        "tech_scan.fetch_pipeline.fetch_requests",
+                        return_value=req_fetch,
+                    ):
+                        with patch(
+                            "tech_scan.fetch_pipeline.fetch_browser_async",
+                            return_value=rendered,
+                        ):
+                            result = scan_target(
+                                "example.com",
+                                args_for(db, mode="auto", cache=cache_policy),
+                                ["builtin"],
+                                ["builtin"],
+                            )
+                    self.assertEqual(result["fetch_mode"], "browser")
+                    self.assertEqual(self.sanity_mock.call_count, 1)
+
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            self.sanity_mock.reset_mock()
+            with patch(
+                "tech_scan.fetch_pipeline.fetch_browser_async",
+                return_value=rendered,
+            ):
+                result = scan_target(
+                    "example.com",
+                    args_for(db, mode="browser", cache="off"),
+                    ["builtin"],
+                    ["builtin"],
+                )
+            self.assertEqual(result["fetch_mode"], "browser")
+            self.assertEqual(self.sanity_mock.call_count, 1)
+
     def test_auto_mode_logs_cdn_waf_browser_fallback_reason(self):
         with TemporaryDirectory() as tmpdir:
             db = Path(tmpdir) / "results.db"

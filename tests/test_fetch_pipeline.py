@@ -427,3 +427,24 @@ class FetchPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.reason, "http-status-200")
         sanity_mock.assert_called_once()
         requests_mock.assert_called_once()
+
+    async def test_resolve_skip_sanity_bypasses_check_target_ports(self):
+        with TemporaryDirectory() as tmpdir:
+            args = args_for(Path(tmpdir) / "results.db", mode="browser", cache="off")
+            browser_fetch = document_fetch(mode="browser")
+            browser_mock = AsyncMock(return_value=browser_fetch)
+
+            with patch("tech_scan.fetch_pipeline.check_target_ports") as sanity_mock:
+                with patch(
+                    "tech_scan.fetch_pipeline.fetch_browser_async", browser_mock
+                ):
+                    resolved = await self.pipeline(args).resolve(
+                        "browser",
+                        "example.com",
+                        "https://example.com",
+                        skip_sanity=True,
+                    )
+
+        self.assertEqual(resolved.observation.status, 200)
+        sanity_mock.assert_not_called()
+        browser_mock.assert_called_once()

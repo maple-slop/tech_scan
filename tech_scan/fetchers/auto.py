@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-import re
+from collections.abc import Mapping
+
+from selectolax.lexbor import LexborHTMLParser
 
 from tech_scan.models import FetchResult
 
 
 BLOCKING_STATUSES = {401, 403, 406, 409, 418, 429, 451, 503}
+MAX_CHALLENGE_VISIBLE_TEXT_CHARS = 1500
 CDN_WAF_HEADER_NAMES = {
     "cf-ray",
     "x-akamai",
@@ -31,21 +34,26 @@ CDN_WAF_VALUE_MARKERS = [
     "varnish",
     "vercel",
 ]
-CDN_WAF_BODY_MARKERS = [
-    "/cdn-cgi/challenge-platform/",
+CDN_WAF_RAW_CHALLENGE_MARKERS = (
     "__cf_chl_",
+    "cf-browser-verification",
+    "px-captcha",
+    "/_incapsula_resource?cwudnsai",
+    "/_incapsula_resource?swudnsai",
+)
+CDN_WAF_INTERSTITIAL_TEXT_MARKERS = (
     "attention required",
     "bot detection",
-    "captcha",
-    "cf-browser-verification",
     "checking your browser",
     "cloudflare ray id",
     "ddos protection",
     "enable cookies",
+    "human challenge",
     "incapsula incident id",
     "just a moment",
     "perimeterx",
     "please stand by",
+    "press & hold",
     "request blocked",
     "the request could not be satisfied",
     "unusual traffic",
@@ -53,7 +61,28 @@ CDN_WAF_BODY_MARKERS = [
     "web application firewall",
     "you have been blocked",
     "your access to this site has been limited",
-]
+)
+
+
+def _is_html_response(headers: Mapping[str, str]) -> bool:
+    for name, value in headers.items():
+        if name.lower() == "content-type":
+            content_type = str(value).strip().lower()
+            if not content_type:
+                return True
+            return "html" in content_type or "xhtml" in content_type
+    return True
+
+
+def _extract_visible_text(body: str) -> str:
+    if not body:
+        return ""
+    try:
+        parser = LexborHTMLParser(body)
+        parser.strip_tags(["script", "style"])
+        return " ".join(parser.text(separator=" ").split()).lower()
+    except Exception:
+        return ""
 
 
 def looks_js_required(body: str) -> bool:
@@ -89,9 +118,7 @@ def looks_spa_shell(body: str, script_srcs: list[str]) -> bool:
         ]
     )
     script_count = len(script_srcs) or lower.count("<script")
-    visible_text = re.sub(r"<(script|style)\b.*?</\1>", "", lower, flags=re.I | re.S)
-    visible_text = re.sub(r"<[^>]+>", " ", visible_text)
-    visible_text = re.sub(r"\s+", " ", visible_text).strip()
+    visible_text = _extract_visible_text(body)
     is_thin_shell = len(visible_text) < 300 and script_count > 0
     return has_framework_marker or (has_mount and is_thin_shell)
 
@@ -116,8 +143,23 @@ def has_cdn_waf_signal(fetch: FetchResult) -> bool:
 
 
 def looks_cdn_waf_challenge(fetch: FetchResult) -> bool:
-    lower = (fetch.body or "").lower()
-    return any(marker in lower for marker in CDN_WAF_BODY_MARKERS)
+    if not _is_html_response(fetch.headers):
+        return False
+    body = fetch.body or ""
+    if not body.strip():
+        return False
+    visible_text = _extract_visible_text(body)
+    if len(visible_text) > MAX_CHALLENGE_VISIBLE_TEXT_CHARS:
+        return False
+    lower_body = body.lower()
+    if any(marker in lower_body for marker in CDN_WAF_RAW_CHALLENGE_MARKERS):
+        return True
+    if (
+        "/cdn-cgi/challenge-platform/" in lower_body
+        and "/scripts/jsd/main.js" not in lower_body
+    ):
+        return True
+    return any(marker in visible_text for marker in CDN_WAF_INTERSTITIAL_TEXT_MARKERS)
 
 
 def is_cdn_waf_fallback_reason(reason: str | None) -> bool:

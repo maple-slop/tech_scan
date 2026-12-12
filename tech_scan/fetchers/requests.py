@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -44,6 +45,16 @@ def _close_quietly(obj: object) -> None:
     if callable(close):
         try:
             close()
+        except Exception:
+            pass
+
+
+def _clear_session_cookies(session: object) -> None:
+    cookies = getattr(session, "cookies", None)
+    clear = getattr(cookies, "clear", None)
+    if callable(clear):
+        try:
+            clear()
         except Exception:
             pass
 
@@ -172,15 +183,17 @@ def _script_resource_from_url(
     proxies: dict[str, str] | None,
     request_kwargs: dict[str, object],
     diagnostics: Diagnostics | None = None,
+    session: requests.Session | None = None,
 ) -> ResourceObservation:
     resource_id = f"script:{index}"
-    session = requests.Session()
+    owns_session = session is None
+    active_session = requests.Session() if owns_session else session
     script_response = None
     try:
         if diagnostics:
             diagnostics.log(3, f"requests script fetch start: {script_url}")
         script_fetch = _get_with_same_host_redirects(
-            session,
+            active_session,
             script_url,
             timeout,
             proxies,
@@ -211,7 +224,9 @@ def _script_resource_from_url(
         )
     finally:
         _close_quietly(script_response)
-        _close_quietly(session)
+        _clear_session_cookies(active_session)
+        if owns_session:
+            _close_quietly(active_session)
 
 
 def _fetch_script_resources(
@@ -224,15 +239,10 @@ def _fetch_script_resources(
 ) -> list[ResourceObservation]:
     if not script_urls:
         return []
-    worker_count = min(MAX_SCRIPT_FETCH_WORKERS, len(script_urls))
-    resources_by_index: dict[int, ResourceObservation] = {}
-    with ThreadPoolExecutor(
-        max_workers=worker_count,
-        thread_name_prefix="tech-scan-script",
-    ) as executor:
-        futures = {
-            executor.submit(
-                _script_resource_from_url,
+    if len(script_urls) == 1:
+        index, script_url = script_urls[0]
+        return [
+            _script_resource_from_url(
                 index,
                 document_id,
                 script_url,
@@ -240,12 +250,53 @@ def _fetch_script_resources(
                 proxies,
                 request_kwargs,
                 diagnostics,
-            ): index
-            for index, script_url in script_urls
-        }
-        for future in as_completed(futures):
-            index = futures[future]
-            resources_by_index[index] = future.result()
+            )
+        ]
+
+    worker_count = min(MAX_SCRIPT_FETCH_WORKERS, len(script_urls))
+    resources_by_index: dict[int, ResourceObservation] = {}
+    worker_state = threading.local()
+    created_sessions: list[requests.Session] = []
+    sessions_lock = threading.Lock()
+
+    def fetch_on_worker(index: int, script_url: str) -> ResourceObservation:
+        worker_session = getattr(worker_state, "session", None)
+        if worker_session is None:
+            worker_session = requests.Session()
+            worker_state.session = worker_session
+            with sessions_lock:
+                created_sessions.append(worker_session)
+        return _script_resource_from_url(
+            index,
+            document_id,
+            script_url,
+            timeout,
+            proxies,
+            request_kwargs,
+            diagnostics,
+            session=worker_session,
+        )
+
+    try:
+        with ThreadPoolExecutor(
+            max_workers=worker_count,
+            thread_name_prefix="tech-scan-script",
+        ) as executor:
+            futures = {
+                executor.submit(fetch_on_worker, index, script_url): index
+                for index, script_url in script_urls
+            }
+            for future in as_completed(futures):
+                index = futures[future]
+                resources_by_index[index] = future.result()
+    finally:
+        closed_ids: set[int] = set()
+        for created_session in created_sessions:
+            session_id = id(created_session)
+            if session_id in closed_ids:
+                continue
+            closed_ids.add(session_id)
+            _close_quietly(created_session)
     return [resources_by_index[index] for index, _ in script_urls]
 
 

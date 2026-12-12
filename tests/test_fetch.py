@@ -288,6 +288,87 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(rule.matches(url, "https://example.com/"))
         self.assertFalse(rule.matches(url, "https://ads.example.test/"))
 
+    def test_adblock_indexed_matcher_matches_bruteforce_rules(self):
+        from tech_scan.fetchers.adblock import (
+            DATA_PACKAGE,
+            LIST_FILES,
+            _rule_to_regex_source,
+        )
+
+        brute_rules = []
+        for name in LIST_FILES:
+            text = (
+                resources.files(DATA_PACKAGE).joinpath(name).read_text(encoding="utf-8")
+            )
+            for line in text.splitlines():
+                parsed = _rule_to_regex_source(line)
+                if parsed is not None:
+                    brute_rules.append(LazyAdblockRule(*parsed))
+
+        cases = [
+            (
+                "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+                "https://example.com/",
+            ),
+            (
+                "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+                None,
+            ),
+            ("https://www.google-analytics.com/analytics.js", "https://example.com/"),
+            (
+                "https://www.google-analytics.com/analytics.js",
+                "https://www.google-analytics.com/",
+            ),
+            ("https://AD.DOUBLECLICK.NET/ddm/adj/test.js", "https://example.com/"),
+            ("https://doubleclick.net:8443/tag.js", "https://example.com/"),
+            ("https://qq.com/report", "https://example.com/"),
+            ("https://qq.com/report/extra", "https://example.com/"),
+            ("https://ads.example.com./app.js", "https://example.com/"),
+            ("https://[::1]/static/app.js", "https://example.com/"),
+            ("http:///relative-no-host.js", "https://example.com/"),
+            ("https://example.com/static/app.js", "https://example.com/"),
+            (
+                "https://dka575ofm4ao0.cloudfront.net/assets/jquery-3.5.1.min.js",
+                "https://public.statuspage.io/",
+            ),
+            (
+                "https://www.recaptcha.net/recaptcha/enterprise.js?render=explicit",
+                "https://public.statuspage.io/",
+            ),
+            (
+                "https://cdnjs.cloudflare.com/polyfill/v3/polyfill.js",
+                "https://public.statuspage.io/",
+            ),
+            (
+                "https://static.zdassets.com/ekr/snippet.js?key=abc",
+                "https://web-d.stargate.ignite.realestate.com.au/",
+            ),
+        ]
+
+        for url, doc_url in cases:
+            with self.subTest(url=url, doc_url=doc_url):
+                expected = any(rule.matches(url, doc_url) for rule in brute_rules)
+                self.assertEqual(is_blocked_script_url(url, doc_url), expected)
+
+    def test_adblock_concurrent_matching_is_thread_safe(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        urls = [
+            ("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", True),
+            ("https://www.google-analytics.com/analytics.js", True),
+            ("https://qq.com/report", True),
+            ("https://example.com/static/app.js", False),
+            ("https://dka575ofm4ao0.cloudfront.net/packs/common.chunk.js", False),
+        ] * 10
+
+        def check(item):
+            url, expected = item
+            return is_blocked_script_url(url, "https://example.com/") == expected
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            results = list(executor.map(check, urls))
+        self.assertTrue(all(results))
+
     def test_same_hostname_ignores_scheme_but_not_host(self):
         self.assertTrue(same_hostname("https://example.com", "http://example.com/path"))
         self.assertFalse(
@@ -599,6 +680,109 @@ class FetchTests(unittest.TestCase):
             [resource.url for resource in result.script_resources],
             [f"https://example.com/static/{index}.js" for index in range(4)],
         )
+
+    def test_requests_reuses_worker_sessions_clears_cookies_and_closes_all(self):
+        from tech_scan.fetchers import requests as req_mod
+
+        created = []
+        created_lock = threading.Lock()
+
+        class TrackingCookieJar:
+            def __init__(self):
+                self.cleared = 0
+                self.items = {}
+
+            def clear(self):
+                self.cleared += 1
+                self.items.clear()
+
+        class PooledScriptSession:
+            def __init__(self):
+                self.cookies = TrackingCookieJar()
+                self.closed = 0
+                self.fetches = 0
+                with created_lock:
+                    created.append(self)
+
+            def get(self, url, **kwargs):
+                self.fetches += 1
+                if url == "https://example.com/app":
+                    return FakeResponse(
+                        url,
+                        200,
+                        {},
+                        "".join(
+                            f'<script src="https://cdn.example.net/{index}.js"></script>'
+                            for index in range(12)
+                        ),
+                    )
+                self.cookies.items["sid"] = url
+                if url.endswith("/5.js"):
+                    raise req_mod.requests.RequestException("script boom")
+                time.sleep(0.01)
+                return FakeResponse(url, 200, {}, f"script {url}")
+
+            def close(self):
+                self.closed += 1
+
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session",
+            side_effect=PooledScriptSession,
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.is_blocked_script_url", return_value=False
+            ):
+                result = fetch_requests(
+                    "example.com", "https://example.com/app", 5, None
+                )
+
+        self.assertEqual(len(result.script_resources), 12)
+        self.assertEqual(result.script_resources[5].error, "script boom")
+        # 1 main document session + at most MAX_SCRIPT_FETCH_WORKERS worker sessions
+        worker_sessions = created[1:]
+        self.assertGreaterEqual(len(worker_sessions), 1)
+        self.assertLessEqual(len(worker_sessions), req_mod.MAX_SCRIPT_FETCH_WORKERS)
+        self.assertEqual(sum(s.fetches for s in worker_sessions), 12)
+        self.assertEqual(sum(s.cookies.cleared for s in worker_sessions), 12)
+        for s in created:
+            self.assertEqual(s.closed, 1)
+            self.assertEqual(s.cookies.items, {})
+
+    def test_requests_single_script_fast_path_closes_session(self):
+        created = []
+
+        class SingleScriptSession:
+            def __init__(self):
+                self.cookies = {"a": "b"}
+                self.closed = 0
+                created.append(self)
+
+            def get(self, url, **kwargs):
+                if url == "https://example.com/app":
+                    return FakeResponse(
+                        url, 200, {}, '<script src="/only.js"></script>'
+                    )
+                return FakeResponse(url, 200, {}, "console.log(1)")
+
+            def close(self):
+                self.closed += 1
+
+        with patch(
+            "tech_scan.fetchers.requests.requests.Session",
+            side_effect=SingleScriptSession,
+        ):
+            with patch(
+                "tech_scan.fetchers.requests.is_blocked_script_url", return_value=False
+            ):
+                result = fetch_requests(
+                    "example.com", "https://example.com/app", 5, None
+                )
+
+        self.assertEqual(len(result.script_resources), 1)
+        self.assertEqual(result.script_resources[0].body, "console.log(1)")
+        self.assertEqual(len(created), 2)
+        self.assertEqual([s.closed for s in created], [1, 1])
+        self.assertEqual(created[1].cookies, {})
 
     def test_requests_passes_proxy_and_tls_options_to_script_fetches(self):
         session = FakeSession(
@@ -1608,6 +1792,339 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(result.error)
         self.assertIn("timed out", result.error or "")
 
+    def test_async_browser_goto_uses_domcontentloaded_and_continues_after_networkidle_timeout(
+        self,
+    ):
+        class PlaywrightTimeoutError(Exception):
+            pass
+
+        PlaywrightTimeoutError.__name__ = "TimeoutError"
+
+        goto_calls = []
+        load_state_calls = []
+
+        class BusyWidgetPage(AsyncFakePage):
+            async def goto(self, url, **kwargs):
+                goto_calls.append(kwargs)
+                return await super().goto(url, **kwargs)
+
+            async def wait_for_load_state(self, state, **kwargs):
+                load_state_calls.append((state, kwargs))
+                raise PlaywrightTimeoutError("Timeout 3000ms exceeded.")
+
+        class BusyWidgetContext(AsyncFakeContext):
+            async def new_page(self):
+                page = BusyWidgetPage()
+                self.pages.append(page)
+                return page
+
+        class BusyWidgetChromium(AsyncFakeChromium):
+            async def launch_persistent_context(self, user_data_dir, **kwargs):
+                context = BusyWidgetContext(self.browser)
+                self.persistent_launch_args.append((user_data_dir, kwargs))
+                self.persistent_contexts.append(context)
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = BusyWidgetChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
+                    result = await pool.fetch(
+                        "example.com", "https://example.com/app", 10
+                    )
+                    self.assertFalse(playwright.chromium.persistent_contexts[0].closed)
+                    return result
+
+        result = asyncio.run(run())
+
+        self.assertEqual(goto_calls[0]["wait_until"], "domcontentloaded")
+        self.assertEqual(load_state_calls[0][0], "networkidle")
+        self.assertLessEqual(load_state_calls[0][1]["timeout"], 3000.0)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.status, 200)
+        self.assertIn("React", result.browser_globals)
+
+    def test_async_browser_networkidle_closed_error_fails_and_recycles(self):
+        class CrashingSettlePage(AsyncFakePage):
+            async def wait_for_load_state(self, state, **kwargs):
+                raise RuntimeError("Target page, context or browser has been closed")
+
+        class CrashingSettleContext(AsyncFakeContext):
+            async def new_page(self):
+                page = CrashingSettlePage()
+                self.pages.append(page)
+                return page
+
+        class CrashingSettleChromium(AsyncFakeChromium):
+            async def launch_persistent_context(self, user_data_dir, **kwargs):
+                context = CrashingSettleContext(self.browser)
+                self.persistent_launch_args.append((user_data_dir, kwargs))
+                self.persistent_contexts.append(context)
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = CrashingSettleChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
+                    result = await pool.fetch(
+                        "example.com", "https://example.com/app", 10
+                    )
+                    self.assertTrue(playwright.chromium.persistent_contexts[0].closed)
+                    return result
+
+        result = asyncio.run(run())
+        self.assertIsNone(result.status)
+        self.assertIn("closed", (result.error or "").lower())
+
+    def test_async_browser_domcontentloaded_timeout_still_fails(self):
+        class HangingGotoPage(AsyncFakePage):
+            async def goto(self, url, **kwargs):
+                raise TimeoutError("Page.goto: Timeout 10000ms exceeded.")
+
+        class HangingGotoContext(AsyncFakeContext):
+            async def new_page(self):
+                page = HangingGotoPage()
+                self.pages.append(page)
+                return page
+
+        class HangingGotoChromium(AsyncFakeChromium):
+            async def launch_persistent_context(self, user_data_dir, **kwargs):
+                context = HangingGotoContext(self.browser)
+                self.persistent_launch_args.append((user_data_dir, kwargs))
+                self.persistent_contexts.append(context)
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = HangingGotoChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
+                    return await pool.fetch(
+                        "example.com", "https://example.com/app", 10
+                    )
+
+        result = asyncio.run(run())
+        self.assertIsNone(result.status)
+        self.assertIn("Timeout", result.error or "")
+
+    def test_async_browser_settle_same_host_navigation_updates_status_and_headers(self):
+        class FrameAwareRequest(FakeBrowserRequest):
+            def __init__(self, resource_type, frame):
+                super().__init__(resource_type)
+                self.frame = frame
+
+        class FrameAwareResponse(AsyncFakeBrowserResponse):
+            def __init__(self, url, resource_type, status, headers, body, frame):
+                super().__init__(
+                    url=url,
+                    resource_type=resource_type,
+                    status=status,
+                    headers=headers,
+                    body=body,
+                )
+                self.request = FrameAwareRequest(resource_type, frame)
+
+        class ChallengeSolvedPage(AsyncFakePage):
+            async def goto(self, url, **kwargs):
+                self.url = url
+                challenge = FrameAwareResponse(
+                    url,
+                    "document",
+                    403,
+                    {"server": "cloudflare", "x-stage": "challenge"},
+                    b"<html>Just a moment</html>",
+                    self.main_frame,
+                )
+                for handler in self.handlers.get("response", []):
+                    handler(challenge)
+                return challenge
+
+            async def wait_for_load_state(self, state, **kwargs):
+                # Iframe document should NOT overwrite main-frame response
+                iframe_doc = FrameAwareResponse(
+                    "https://example.com/embed",
+                    "document",
+                    204,
+                    {"x-stage": "iframe"},
+                    b"",
+                    object(),
+                )
+                solved = FrameAwareResponse(
+                    "https://example.com/app",
+                    "document",
+                    200,
+                    {"server": "nginx", "x-stage": "solved"},
+                    b"<html><body>Real App</body></html>",
+                    self.main_frame,
+                )
+                self.url = "https://example.com/app"
+                for resp in (solved, iframe_doc):
+                    for handler in self.handlers.get("response", []):
+                        handler(resp)
+
+            async def content(self):
+                return "<html><body>Real App</body></html>"
+
+        class SolvedContext(AsyncFakeContext):
+            async def new_page(self):
+                page = ChallengeSolvedPage()
+                self.pages.append(page)
+                return page
+
+        class SolvedChromium(AsyncFakeChromium):
+            async def launch_persistent_context(self, user_data_dir, **kwargs):
+                context = SolvedContext(self.browser)
+                self.persistent_launch_args.append((user_data_dir, kwargs))
+                self.persistent_contexts.append(context)
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = SolvedChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
+                    return await pool.fetch(
+                        "example.com", "https://example.com/app", 10
+                    )
+
+        result = asyncio.run(run())
+        self.assertIsNone(result.error)
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.headers.get("server"), "nginx")
+        self.assertEqual(result.headers.get("x-stage"), "solved")
+        doc_resources = [r for r in result.resources if r.kind == "document"]
+        self.assertEqual(len(doc_resources), 2)  # primary document + iframe document
+        self.assertEqual(
+            [r.headers.get("x-stage") for r in doc_resources], ["solved", "iframe"]
+        )
+
+    def test_async_browser_settle_blocked_cross_host_js_redirect_preserves_stage1_response(
+        self,
+    ):
+        class SettleBlockedRedirectPage(AsyncFakePage):
+            async def goto(self, url, **kwargs):
+                self.url = url
+                first = AsyncFakeBrowserResponse(
+                    url,
+                    "document",
+                    status=200,
+                    headers={"server": "origin", "content-type": "text/html"},
+                    body=b"<html><body>Origin App</body></html>",
+                )
+                for handler in self.handlers.get("response", []):
+                    handler(first)
+                return first
+
+            async def wait_for_load_state(self, state, **kwargs):
+                # Trigger the route handler with a cross-host navigation during settle
+                class FakeNavRequest:
+                    url = "https://sso.other.example/login"
+                    frame = self.main_frame
+
+                    def is_navigation_request(self):
+                        return True
+
+                class FakeRoute:
+                    async def abort(self, reason):
+                        pass
+
+                    async def continue_(self):
+                        pass
+
+                for _, handler in self.routes:
+                    await handler(FakeRoute(), FakeNavRequest())
+                self.url = "chrome-error://chromewebdata/"
+                raise RuntimeError("net::ERR_BLOCKED_BY_CLIENT")
+
+        class SettleBlockedContext(AsyncFakeContext):
+            async def new_page(self):
+                page = SettleBlockedRedirectPage()
+                self.pages.append(page)
+                return page
+
+        class SettleBlockedChromium(AsyncFakeChromium):
+            async def launch_persistent_context(self, user_data_dir, **kwargs):
+                context = SettleBlockedContext(self.browser)
+                self.persistent_launch_args.append((user_data_dir, kwargs))
+                self.persistent_contexts.append(context)
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = SettleBlockedChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
+                    return await pool.fetch(
+                        "example.com", "https://example.com/app", 10
+                    )
+
+        result = asyncio.run(run())
+        self.assertIsNone(result.error)
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.final_url, "https://example.com/app")
+        self.assertIn("Origin App", result.body)
+
+    def test_async_browser_extract_recovers_from_mid_navigation_error(self):
+        load_waits = []
+
+        class NavigatingExtractPage(AsyncFakePage):
+            def __init__(self):
+                super().__init__()
+                self.content_calls = 0
+
+            async def wait_for_load_state(self, state, **kwargs):
+                load_waits.append(state)
+
+            async def content(self):
+                self.content_calls += 1
+                if self.content_calls == 1:
+                    raise RuntimeError(
+                        "Page.content: Unable to retrieve content because the page is navigating and changing the content."
+                    )
+                return "<html><body>Settled After Retry</body></html>"
+
+        class NavigatingContext(AsyncFakeContext):
+            async def new_page(self):
+                page = NavigatingExtractPage()
+                self.pages.append(page)
+                return page
+
+        class NavigatingChromium(AsyncFakeChromium):
+            async def launch_persistent_context(self, user_data_dir, **kwargs):
+                context = NavigatingContext(self.browser)
+                self.persistent_launch_args.append((user_data_dir, kwargs))
+                self.persistent_contexts.append(context)
+                return context
+
+        async def run():
+            playwright = AsyncFakePlaywright()
+            playwright.chromium = NavigatingChromium()
+            with install_fake_async_playwright(playwright):
+                async with AsyncBrowserPool(
+                    proxy=None, concurrency=1, enable_extension=True
+                ) as pool:
+                    return await pool.fetch(
+                        "example.com", "https://example.com/app", 10
+                    )
+
+        result = asyncio.run(run())
+        self.assertIsNone(result.error)
+        self.assertEqual(result.status, 200)
+        self.assertIn("Settled After Retry", result.body)
+        self.assertEqual(load_waits, ["networkidle", "domcontentloaded"])
+
     def test_short_exception_falls_back_to_exception_type_name(self):
         self.assertEqual(short_exception(TimeoutError()), "TimeoutError")
         self.assertEqual(short_exception(RuntimeError("boom")), "boom")
@@ -2146,6 +2663,107 @@ class FetchTests(unittest.TestCase):
         )
 
         self.assertIsNone(browser_fallback_reason(fetch, findings_count=1))
+
+    def test_auto_does_not_retry_cdn_200_page_with_embedded_recaptcha(self):
+        fetch = FetchResult(
+            input="public.statuspage.io",
+            url="https://public.statuspage.io",
+            final_url="https://public.statuspage.io/",
+            status=200,
+            headers={
+                "content-type": "text/html; charset=utf-8",
+                "x-amz-cf-id": "abc",
+                "via": "1.1 test.cloudfront.net (CloudFront)",
+            },
+            cookies={},
+            body=(
+                "<html><body>"
+                "<form><input type='hidden' name='captcha_error' value='false'/></form>"
+                "<script src='https://www.recaptcha.net/recaptcha/enterprise.js'></script>"
+                "<p>All Systems Operational</p>"
+                "</body></html>"
+            ),
+            mode="requests",
+        )
+
+        self.assertIsNone(browser_fallback_reason(fetch, findings_count=3))
+
+    def test_auto_does_not_retry_large_cdn_page_or_passive_bot_scripts(self):
+        long_prose = " ".join(["All systems operational and healthy."] * 60)
+        large_page = FetchResult(
+            input="example.com",
+            url="https://example.com",
+            final_url="https://example.com",
+            status=200,
+            headers={"cf-ray": "abc-TPE", "content-type": "text/html"},
+            cookies={},
+            body=(
+                f"<html><body><h1>Attention required</h1><p>Just a moment: {long_prose}</p>"
+                '<script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js"></script>'
+                '<script src="/_Incapsula_Resource?SWJIYLWA=719d34d31c8e3a6e6fffd425f7e032f3"></script>'
+                "</body></html>"
+            ),
+            mode="requests",
+        )
+        self.assertIsNone(browser_fallback_reason(large_page, findings_count=1))
+
+        short_passive = FetchResult(
+            input="example.com",
+            url="https://example.com",
+            final_url="https://example.com",
+            status=200,
+            headers={"cf-ray": "abc-TPE", "content-type": "text/html"},
+            cookies={},
+            body=(
+                "<html><body><h1>Welcome</h1>"
+                '<script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js"></script>'
+                '<script src="/_Incapsula_Resource?SWJIYLWA=123"></script>'
+                "</body></html>"
+            ),
+            mode="requests",
+        )
+        self.assertIsNone(browser_fallback_reason(short_passive, findings_count=1))
+
+    def test_auto_does_not_retry_short_cdn_non_html_response(self):
+        json_fetch = FetchResult(
+            input="api.example.com",
+            url="https://api.example.com/status",
+            final_url="https://api.example.com/status",
+            status=200,
+            headers={
+                "cf-ray": "abc-TPE",
+                "content-type": "application/json; charset=utf-8",
+            },
+            cookies={},
+            body='{"error": "request blocked", "message": "verify you are human"}',
+            mode="requests",
+        )
+
+        self.assertIsNone(browser_fallback_reason(json_fetch, findings_count=1))
+
+    def test_auto_retries_small_cdn_200_interstitial_variants(self):
+        cases = [
+            "<html><script>window.__cf_chl_opt = {};</script></html>",
+            '<html><iframe src="/_Incapsula_Resource?CWUDNSAI=24"></iframe></html>',
+            '<html><div id="px-captcha"></div></html>',
+            "<html><title>Access</title><body><p>Press &amp; Hold to confirm</p></body></html>",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                fetch = FetchResult(
+                    input="example.com",
+                    url="https://example.com",
+                    final_url="https://example.com",
+                    status=200,
+                    headers={"cf-ray": "abc-TPE", "content-type": "text/html"},
+                    cookies={},
+                    body=body,
+                    mode="requests",
+                )
+                self.assertEqual(
+                    browser_fallback_reason(fetch, findings_count=1),
+                    "cdn-waf-challenge",
+                )
 
     def test_auto_retries_expanded_cdn_waf_blocking_statuses(self):
         fetch = FetchResult(

@@ -374,10 +374,17 @@ class ScanRunner:
             )
             return None
 
+        sanity_already_passed = bool(
+            self.args.mode == "auto"
+            and requests_resolved is not None
+            and requests_resolved.network_used
+            and requests_resolved.observation.primary_resource.kind != "sanity"
+        )
         return await self.fetch_executor.resolve(
             "browser",
             raw_target,
             target,
+            skip_sanity=sanity_already_passed,
         )
 
 
