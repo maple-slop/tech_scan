@@ -77,6 +77,52 @@ async def run_blocking_direct(
     return func(*args, **kwargs)
 
 
+def detect_cached_record(
+    target: str,
+    source: str,
+    record: CacheRecord,
+    providers: list[Provider],
+    provider_names: list[str],
+    diagnostics: Diagnostics,
+) -> ScanResult:
+    fetch = record.observation
+    if not fetch.error:
+        findings = []
+        provider_started = time.perf_counter()
+        signals = DetectionSignals.from_fetch(fetch)
+        for provider in providers:
+            findings.extend(provider.detect_with_signals(fetch, signals))
+        diagnostics.log(
+            3,
+            f"providers complete: target={target} mode={source} "
+            f"providers={len(providers)} findings={len(findings)} "
+            f"elapsed={time.perf_counter() - provider_started:.3f}s",
+        )
+    else:
+        findings = []
+    merged = merge_findings(findings)
+    observations = collect_header_observations(fetch, merged)
+    return ScanResult(
+        input=target,
+        url=fetch.url,
+        final_url=fetch.final_url,
+        status=fetch.status,
+        scan_mode="cache-dump",
+        fetch_mode=source,
+        providers=list(provider_names),
+        cache=CacheInfo(
+            policy="dump",
+            lookup="hit",
+            write="not_attempted",
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+        ),
+        observations=observations,
+        technologies=[TechnologyResult.from_finding(finding) for finding in merged],
+        error=fetch.error,
+    )
+
+
 class ScanRunner:
     def __init__(
         self,
@@ -275,28 +321,13 @@ class ScanRunner:
         source: str,
         record: CacheRecord,
     ) -> ScanResult:
-        fetch = record.observation
-        findings = self._detect(fetch, source, target) if not fetch.error else []
-        merged = merge_findings(findings)
-        observations = collect_header_observations(fetch, merged)
-        return ScanResult(
-            input=target,
-            url=fetch.url,
-            final_url=fetch.final_url,
-            status=fetch.status,
-            scan_mode="cache-dump",
-            fetch_mode=source,
-            providers=list(self.provider_names),
-            cache=CacheInfo(
-                policy="dump",
-                lookup="hit",
-                write="not_attempted",
-                created_at=record.created_at,
-                updated_at=record.updated_at,
-            ),
-            observations=observations,
-            technologies=[TechnologyResult.from_finding(finding) for finding in merged],
-            error=fetch.error,
+        return detect_cached_record(
+            target,
+            source,
+            record,
+            self.providers,
+            self.provider_names,
+            self.diagnostics,
         )
 
     def _fallback_reason(

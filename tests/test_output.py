@@ -454,6 +454,422 @@ class OutputTests(unittest.TestCase):
             stderr.getvalue(),
         )
 
+    def test_cache_dump_invalid_concurrency_exits_two(self):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            exit_code = main(["cache", "dump", "--concurrency", "0"])
+        self.assertEqual(exit_code, 2)
+        self.assertIn("--concurrency must be >= 1", stderr.getvalue())
+
+    def test_cache_dump_parallel_matches_serial_across_filters_and_gaps(self):
+        import time
+
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            with CacheStore(db) as store:
+                entries = [
+                    (
+                        "https://a.example",
+                        "requests",
+                        FetchResult(
+                            input="https://a.example",
+                            url="https://a.example",
+                            final_url="https://a.example/",
+                            status=200,
+                            headers={"server": "nginx"},
+                            cookies={},
+                            body="<html><div data-reactroot></div></html>",
+                            mode="requests",
+                        ),
+                    ),
+                    (
+                        "https://b.example",
+                        "browser",
+                        FetchResult(
+                            input="https://b.example",
+                            url="https://b.example",
+                            final_url="https://b.example/",
+                            status=200,
+                            headers={"server": "Microsoft-IIS/10.0"},
+                            cookies={},
+                            body="<html>b</html>",
+                            mode="browser",
+                        ),
+                    ),
+                    (
+                        "https://err.example",
+                        "requests",
+                        FetchResult(
+                            input="https://err.example",
+                            url="https://err.example",
+                            final_url=None,
+                            status=None,
+                            headers={},
+                            cookies={},
+                            body="",
+                            mode="requests",
+                            error="sanity check failed: no open port",
+                        ),
+                    ),
+                    (
+                        "https://stale.example",
+                        "requests",
+                        FetchResult(
+                            input="https://stale.example",
+                            url="https://stale.example",
+                            final_url="https://stale.example/",
+                            status=200,
+                            headers={"server": "Apache"},
+                            cookies={},
+                            body="<html>stale</html>",
+                            mode="requests",
+                        ),
+                    ),
+                ]
+                for target, source, fetch in entries:
+                    store.set(target, source, None, fetch, "default")
+                store.conn.execute(
+                    "UPDATE fetch_records SET updated_at = ? WHERE target = ?",
+                    (int(time.time()) - 500, "https://stale.example"),
+                )
+                # Shift last rowid far out to exercise gap skipping across chunks
+                store.conn.execute(
+                    "UPDATE fetch_records SET rowid = 2000 WHERE target = ?",
+                    ("https://stale.example",),
+                )
+                store.conn.commit()
+
+            for extra_args in (
+                ["--provider", "builtin", "--output", "jsonl"],
+                ["--provider", "all", "--output", "jsonl"],
+                ["--mode", "browser", "--output", "jsonl"],
+                ["--cache-ttl", "60", "--output", "jsonl"],
+            ):
+                serial_out = io.StringIO()
+                parallel_out = io.StringIO()
+                with redirect_stdout(serial_out):
+                    rc1 = main(
+                        [
+                            "cache",
+                            "dump",
+                            "--db",
+                            str(db),
+                            "--concurrency",
+                            "1",
+                            *extra_args,
+                        ]
+                    )
+                with redirect_stdout(parallel_out):
+                    rc2 = main(
+                        [
+                            "cache",
+                            "dump",
+                            "--db",
+                            str(db),
+                            "--concurrency",
+                            "2",
+                            *extra_args,
+                        ]
+                    )
+                self.assertEqual(rc1, 0)
+                self.assertEqual(rc2, 0)
+                self.assertEqual(
+                    sorted(serial_out.getvalue().splitlines()),
+                    sorted(parallel_out.getvalue().splitlines()),
+                )
+
+            # Human output parity (split by blank-line blocks)
+            serial_human = io.StringIO()
+            parallel_human = io.StringIO()
+            with redirect_stdout(serial_human):
+                self.assertEqual(
+                    main(["cache", "dump", "--db", str(db), "--concurrency", "1"]),
+                    0,
+                )
+            with redirect_stdout(parallel_human):
+                self.assertEqual(
+                    main(["cache", "dump", "--db", str(db), "--concurrency", "2"]),
+                    0,
+                )
+            self.assertEqual(
+                sorted(
+                    b.strip()
+                    for b in serial_human.getvalue().split("\n\n")
+                    if b.strip()
+                ),
+                sorted(
+                    b.strip()
+                    for b in parallel_human.getvalue().split("\n\n")
+                    if b.strip()
+                ),
+            )
+
+    def test_cache_dump_parallel_handles_empty_and_single_row_db(self):
+        with TemporaryDirectory() as tmpdir:
+            empty_db = Path(tmpdir) / "empty.db"
+            empty_db.touch()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(
+                    [
+                        "cache",
+                        "dump",
+                        "--db",
+                        str(empty_db),
+                        "--concurrency",
+                        "2",
+                        "--output",
+                        "jsonl",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.getvalue(), "")
+
+            single_db = Path(tmpdir) / "single.db"
+            with CacheStore(single_db) as store:
+                store.set(
+                    "https://only.example",
+                    "requests",
+                    None,
+                    FetchResult(
+                        input="https://only.example",
+                        url="https://only.example",
+                        final_url="https://only.example/",
+                        status=200,
+                        headers={"server": "nginx"},
+                        cookies={},
+                        body="<html>only</html>",
+                        mode="requests",
+                    ),
+                    "default",
+                )
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(
+                    [
+                        "cache",
+                        "dump",
+                        "--db",
+                        str(single_db),
+                        "--concurrency",
+                        "3",
+                        "--output",
+                        "jsonl",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            records = [json.loads(line) for line in out.getvalue().splitlines()]
+            self.assertEqual([r["url"] for r in records], ["https://only.example"])
+
+    def test_cache_dump_parallel_broken_pipe_and_keyboard_interrupt_exit_cleanly(self):
+        from tech_scan.diagnostics import Diagnostics
+        from tech_scan.scheduler import run_cache_dump
+
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            with CacheStore(db) as store:
+                for idx in range(4):
+                    target = f"https://site-{idx}.example"
+                    store.set(
+                        target,
+                        "requests",
+                        None,
+                        FetchResult(
+                            input=target,
+                            url=target,
+                            final_url=f"{target}/",
+                            status=200,
+                            headers={"server": "nginx"},
+                            cookies={},
+                            body="<html></html>",
+                            mode="requests",
+                        ),
+                        "default",
+                    )
+
+            args = parse_args(
+                [
+                    "cache",
+                    "dump",
+                    "--db",
+                    str(db),
+                    "--concurrency",
+                    "2",
+                    "--output",
+                    "jsonl",
+                ]
+            )
+            args._diagnostics = Diagnostics(0)
+
+            def raise_broken_pipe(_result):
+                raise BrokenPipeError("broken pipe")
+
+            def raise_interrupt(_result):
+                raise KeyboardInterrupt()
+
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    run_cache_dump(args, ["builtin"], ["builtin"], raise_broken_pipe),
+                    0,
+                )
+            self.assertEqual(
+                run_cache_dump(args, ["builtin"], ["builtin"], raise_interrupt),
+                130,
+            )
+
+    def test_cache_dump_parallel_unexpected_worker_exit_raises_runtime_error(self):
+        import queue as py_queue
+        from tech_scan.diagnostics import Diagnostics
+        import tech_scan.scheduler as scheduler
+
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            with CacheStore(db) as store:
+                store.set(
+                    "https://crash.example",
+                    "requests",
+                    None,
+                    FetchResult(
+                        input="https://crash.example",
+                        url="https://crash.example",
+                        final_url="https://crash.example/",
+                        status=200,
+                        headers={"server": "nginx"},
+                        cookies={},
+                        body="<html></html>",
+                        mode="requests",
+                    ),
+                    "default",
+                )
+
+            class FakeQueue:
+                def __init__(self, maxsize=0):
+                    self._q = py_queue.Queue(maxsize=maxsize)
+
+                def put(self, item, timeout=None):
+                    self._q.put(item, timeout=timeout)
+
+                def get(self, timeout=None):
+                    return self._q.get(timeout=0.01)
+
+                def empty(self):
+                    return self._q.empty()
+
+                def cancel_join_thread(self):
+                    pass
+
+                def close(self):
+                    pass
+
+            class FakeEvent:
+                def __init__(self):
+                    self._set = False
+
+                def set(self):
+                    self._set = True
+
+                def is_set(self):
+                    return self._set
+
+            class CrashedProcess:
+                def __init__(self, *args, **kwargs):
+                    self.exitcode = None
+
+                def start(self):
+                    self.exitcode = -9
+
+                def is_alive(self):
+                    return False
+
+                def terminate(self):
+                    pass
+
+                def kill(self):
+                    pass
+
+                def join(self, timeout=None):
+                    pass
+
+            class FakeCtx:
+                Queue = FakeQueue
+                Event = FakeEvent
+                Process = CrashedProcess
+
+            args = parse_args(
+                [
+                    "cache",
+                    "dump",
+                    "--db",
+                    str(db),
+                    "--concurrency",
+                    "2",
+                    "--output",
+                    "jsonl",
+                ]
+            )
+            args._diagnostics = Diagnostics(0)
+
+            with patch.object(
+                scheduler.multiprocessing, "get_context", return_value=FakeCtx()
+            ):
+                with self.assertRaises(RuntimeError) as raised:
+                    scheduler.run_cache_dump(
+                        args, ["builtin"], ["builtin"], lambda _r: None
+                    )
+            self.assertIn("-9", str(raised.exception))
+
+    def test_cache_dump_parallel_verbosity_3_subprocess_diagnostics(self):
+        import subprocess
+        import sys
+
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            with CacheStore(db) as store:
+                store.set(
+                    "https://diag.example",
+                    "requests",
+                    None,
+                    FetchResult(
+                        input="https://diag.example",
+                        url="https://diag.example",
+                        final_url="https://diag.example/",
+                        status=200,
+                        headers={"server": "nginx"},
+                        cookies={},
+                        body="<html></html>",
+                        mode="requests",
+                    ),
+                    "default",
+                )
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "tech_scan",
+                    "cache",
+                    "dump",
+                    "--db",
+                    str(db),
+                    "--concurrency",
+                    "2",
+                    "--verbosity",
+                    "3",
+                    "--output",
+                    "jsonl",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            records = [json.loads(line) for line in proc.stdout.splitlines()]
+            self.assertEqual([r["url"] for r in records], ["https://diag.example"])
+            self.assertIn(
+                "providers complete: target=https://diag.example", proc.stderr
+            )
+            self.assertIn("result ready: target=https://diag.example", proc.stderr)
+
     def test_cache_dump_streams_results_one_record_at_a_time(self):
         from tech_scan.cache import CacheRecord, CachedEntry
         from tech_scan.diagnostics import Diagnostics

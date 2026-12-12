@@ -496,6 +496,47 @@ class CacheTests(unittest.TestCase):
                 plan_text = " ".join(str(row[-1]) for row in plan_rows).upper()
                 self.assertNotIn("TEMP B-TREE", plan_text)
 
+    def test_next_rowid_after_and_rowid_range_filtering(self):
+        with TemporaryDirectory() as tmpdir:
+            empty_db = Path(tmpdir) / "empty.db"
+            empty_db.touch()
+            with CacheStore(empty_db, readonly=True) as cache:
+                self.assertIsNone(cache.next_rowid_after(0))
+
+            db = Path(tmpdir) / "results.db"
+            with CacheStore(db) as cache:
+                for idx in range(1, 6):
+                    cache.set(
+                        f"https://t{idx}.example",
+                        "requests",
+                        None,
+                        make_fetch("requests"),
+                        "default",
+                    )
+                # Create sparse gaps: keep rowids 1, 3, 5
+                cache.conn.execute("DELETE FROM fetch_records WHERE rowid IN (2, 4)")
+                cache.conn.commit()
+
+            with CacheStore(db, readonly=True) as cache:
+                self.assertEqual(cache.next_rowid_after(0), 1)
+                self.assertEqual(cache.next_rowid_after(1), 3)
+                self.assertEqual(cache.next_rowid_after(3), 5)
+                self.assertIsNone(cache.next_rowid_after(5))
+
+                bounded = list(cache.iter_records(min_rowid=2, max_rowid=5))
+                self.assertEqual(
+                    [entry.target for entry in bounded],
+                    ["https://t3.example", "https://t5.example"],
+                )
+                self.assertEqual(
+                    list(cache.iter_records(min_rowid=4, max_rowid=4)),
+                    [],
+                )
+                self.assertEqual(
+                    list(cache.iter_records(min_rowid=5, max_rowid=2)),
+                    [],
+                )
+
     def test_readonly_store_handles_empty_db_and_special_path_characters(self):
         with TemporaryDirectory() as tmpdir:
             empty_db = Path(tmpdir) / "empty.db"

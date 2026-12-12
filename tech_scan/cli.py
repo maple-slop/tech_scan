@@ -214,6 +214,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Use 0 or a negative value to ignore TTL and dump all rows. Default: 0."
         ),
     )
+    dump_parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help=(
+            "Number of worker processes for detection. Default: 1 (streams in "
+            "storage rowid ASC order); values > 1 parallelize across worker "
+            "processes and emit results in completion order."
+        ),
+    )
 
     subparsers.add_parser(
         "playwright",
@@ -355,6 +365,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "cache":
         if args.cache_command == "dump":
+            if args.concurrency < 1:
+                print("error: --concurrency must be >= 1", file=sys.stderr)
+                return 2
             return run_cache_dump(
                 args,
                 providers_requested,

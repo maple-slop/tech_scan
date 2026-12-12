@@ -3,20 +3,31 @@ from __future__ import annotations
 import argparse
 import asyncio
 import io
+import multiprocessing
 import os
+from pathlib import Path
 import queue
+import signal
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from .cache import CacheStore
+from .diagnostics import Diagnostics
 from .fetchers.browser import AsyncBrowserPool
 from .models import ScanResult
 from .providers import build_providers
-from .scanner import ScanRunner, run_blocking_direct, scan_input, scan_input_async
+from .scanner import (
+    ScanRunner,
+    detect_cached_record,
+    run_blocking_direct,
+    scan_input,
+    scan_input_async,
+)
 
 
 SchedulerResult = ScanResult | Mapping[str, Any]
@@ -38,6 +49,17 @@ class _FeedError:
 _STREAM_END = object()
 REQUEST_WORKER_JOIN_TIMEOUT = 0.2
 QUEUE_POLL_INTERVAL = 0.05
+CACHE_DUMP_CHUNK_SIZE = 512
+CACHE_DUMP_WORKER_JOIN_TIMEOUT = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class _DumpMessage:
+    result: ScanResult | None = None
+    chunk_done: bool = False
+    worker_done: bool = False
+    error_summary: str | None = None
+    error_traceback: str | None = None
 
 
 def _log_interrupted(args: argparse.Namespace) -> None:
@@ -353,6 +375,251 @@ async def run_browser_or_auto(
     return 0
 
 
+def _silence_stdout_broken_pipe() -> None:
+    try:
+        stdout_fd = sys.stdout.fileno()
+    except (AttributeError, io.UnsupportedOperation, ValueError):
+        return
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, stdout_fd)
+    finally:
+        os.close(devnull)
+
+
+def _put_dump_message(
+    result_queue: Any,
+    message: _DumpMessage,
+    stop_event: Any,
+    *,
+    force: bool = False,
+) -> bool:
+    while True:
+        if not force and stop_event.is_set():
+            return False
+        try:
+            result_queue.put(message, timeout=QUEUE_POLL_INTERVAL)
+            return True
+        except queue.Full:
+            if force and stop_event.is_set():
+                return False
+            continue
+
+
+def _cache_dump_worker(
+    db_path: str,
+    source_filter: str | None,
+    cutoff_ts: int | None,
+    providers_requested: list[str],
+    provider_names: list[str],
+    verbosity: int,
+    work_queue: Any,
+    result_queue: Any,
+    stop_event: Any,
+) -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        providers = build_providers(providers_requested)
+        diagnostics = Diagnostics(verbosity)
+        with CacheStore(Path(db_path), readonly=True) as store:
+            while not stop_event.is_set():
+                try:
+                    chunk = work_queue.get(timeout=QUEUE_POLL_INTERVAL)
+                except queue.Empty:
+                    continue
+                if chunk is None:
+                    return
+                lo_rowid, hi_rowid = chunk
+                for entry in store.iter_records(
+                    source=source_filter,
+                    min_updated_at=cutoff_ts,
+                    min_rowid=lo_rowid,
+                    max_rowid=hi_rowid,
+                ):
+                    if stop_event.is_set():
+                        return
+                    result = detect_cached_record(
+                        entry.target,
+                        entry.source,
+                        entry.record,
+                        providers,
+                        provider_names,
+                        diagnostics,
+                    )
+                    if not _put_dump_message(
+                        result_queue,
+                        _DumpMessage(result=result),
+                        stop_event,
+                    ):
+                        return
+                if not _put_dump_message(
+                    result_queue,
+                    _DumpMessage(chunk_done=True),
+                    stop_event,
+                ):
+                    return
+    except BaseException as exc:
+        _put_dump_message(
+            result_queue,
+            _DumpMessage(
+                error_summary=f"{type(exc).__name__}: {exc}",
+                error_traceback=traceback.format_exc(),
+            ),
+            stop_event,
+            force=True,
+        )
+    finally:
+        if stop_event.is_set():
+            result_queue.cancel_join_thread()
+        else:
+            _put_dump_message(
+                result_queue,
+                _DumpMessage(worker_done=True),
+                stop_event,
+                force=True,
+            )
+
+
+def _run_cache_dump_parallel(
+    args: argparse.Namespace,
+    source_filter: str | None,
+    providers_requested: list[str],
+    provider_names: list[str],
+    print_result: ResultPrinter,
+    worker_count: int,
+    *,
+    chunk_size: int = CACHE_DUMP_CHUNK_SIZE,
+) -> int:
+    with CacheStore(args.db, readonly=True) as store:
+        next_rowid = store.next_rowid_after(0)
+        if next_rowid is None:
+            return 0
+
+        cutoff_ts = int(time.time()) - args.cache_ttl if args.cache_ttl > 0 else None
+        verbosity = int(getattr(args, "verbosity", 0))
+        ctx = multiprocessing.get_context("spawn")
+        work_queue = ctx.Queue()
+        result_queue = ctx.Queue(maxsize=max(worker_count * 8, 16))
+        stop_event = ctx.Event()
+        workers = [
+            ctx.Process(
+                target=_cache_dump_worker,
+                args=(
+                    str(args.db),
+                    source_filter,
+                    cutoff_ts,
+                    list(providers_requested),
+                    list(provider_names),
+                    verbosity,
+                    work_queue,
+                    result_queue,
+                    stop_event,
+                ),
+                name=f"tech-scan-dump-{index}",
+            )
+            for index in range(worker_count)
+        ]
+
+        max_inflight = worker_count * 2
+        in_flight_chunks = 0
+        sentinels_sent = False
+        cleaned_up = False
+
+        def enqueue_up_to_limit() -> None:
+            nonlocal next_rowid, in_flight_chunks, sentinels_sent
+            while next_rowid is not None and in_flight_chunks < max_inflight:
+                lo_rowid = next_rowid
+                hi_rowid = lo_rowid + chunk_size - 1
+                work_queue.put((lo_rowid, hi_rowid))
+                in_flight_chunks += 1
+                next_rowid = store.next_rowid_after(hi_rowid)
+            if next_rowid is None and not sentinels_sent:
+                sentinels_sent = True
+                for _ in range(worker_count):
+                    work_queue.put(None)
+
+        def shutdown_workers(*, force_terminate: bool) -> None:
+            nonlocal cleaned_up
+            if cleaned_up:
+                return
+            cleaned_up = True
+            stop_event.set()
+            if force_terminate:
+                work_queue.cancel_join_thread()
+                result_queue.cancel_join_thread()
+                for proc in workers:
+                    if proc.is_alive():
+                        proc.terminate()
+            deadline = time.monotonic() + CACHE_DUMP_WORKER_JOIN_TIMEOUT
+            for proc in workers:
+                remaining = max(0.0, deadline - time.monotonic())
+                proc.join(timeout=remaining)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=0.5)
+            work_queue.close()
+            result_queue.close()
+
+        for proc in workers:
+            proc.start()
+
+        finished_workers = 0
+        try:
+            enqueue_up_to_limit()
+            while finished_workers < worker_count:
+                try:
+                    message = result_queue.get(timeout=0.1)
+                except queue.Empty:
+                    crashed = next(
+                        (
+                            proc
+                            for proc in workers
+                            if proc.exitcode is not None and proc.exitcode != 0
+                        ),
+                        None,
+                    )
+                    if crashed is not None:
+                        shutdown_workers(force_terminate=True)
+                        raise RuntimeError(
+                            f"cache dump worker exited unexpectedly with code {crashed.exitcode}"
+                        )
+                    if (
+                        all(proc.exitcode is not None for proc in workers)
+                        and result_queue.empty()
+                    ):
+                        shutdown_workers(force_terminate=True)
+                        raise RuntimeError(
+                            "cache dump workers exited before signaling completion"
+                        )
+                    continue
+
+                if message.error_summary is not None:
+                    shutdown_workers(force_terminate=True)
+                    detail = message.error_traceback or message.error_summary
+                    raise RuntimeError(f"cache dump worker failed: {detail}")
+                if message.result is not None:
+                    _print_ready(args, message.result, print_result)
+                if message.chunk_done:
+                    in_flight_chunks -= 1
+                    enqueue_up_to_limit()
+                if message.worker_done:
+                    finished_workers += 1
+        except BrokenPipeError:
+            shutdown_workers(force_terminate=True)
+            _silence_stdout_broken_pipe()
+            return 0
+        except KeyboardInterrupt:
+            _log_interrupted(args)
+            shutdown_workers(force_terminate=True)
+            return 130
+        except BaseException:
+            shutdown_workers(force_terminate=True)
+            raise
+
+        shutdown_workers(force_terminate=False)
+        return 0
+
+
 def run_cache_dump(
     args: argparse.Namespace,
     providers_requested: list[str],
@@ -363,6 +630,16 @@ def run_cache_dump(
         return 0
     mode = getattr(args, "mode", "all")
     source_filter = None if mode == "all" else mode
+    concurrency = max(1, int(getattr(args, "concurrency", 1)))
+    if concurrency > 1:
+        return _run_cache_dump_parallel(
+            args,
+            source_filter,
+            providers_requested,
+            provider_names,
+            print_result,
+            concurrency,
+        )
     runner: ScanRunner | None = None
     try:
         with CacheStore(args.db, readonly=True) as store:
@@ -381,15 +658,7 @@ def run_cache_dump(
                 )
                 _print_ready(args, result, print_result)
     except BrokenPipeError:
-        try:
-            stdout_fd = sys.stdout.fileno()
-        except (AttributeError, io.UnsupportedOperation, ValueError):
-            return 0
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(devnull, stdout_fd)
-        finally:
-            os.close(devnull)
+        _silence_stdout_broken_pipe()
         return 0
     except KeyboardInterrupt:
         _log_interrupted(args)

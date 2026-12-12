@@ -387,20 +387,38 @@ class CacheStore:
         self.conn.commit()
         return CacheRecord(fetch, created_at, now)
 
+    def next_rowid_after(self, rowid: int) -> int | None:
+        if not self._has_table:
+            return None
+        row = self.conn.execute(
+            "SELECT rowid FROM fetch_records WHERE rowid > ? ORDER BY rowid ASC LIMIT 1",
+            (rowid,),
+        ).fetchone()
+        return int(row[0]) if row is not None else None
+
     def iter_records(
         self,
         *,
         source: str | None = None,
         ttl: int = 0,
         min_updated_at: int | None = None,
+        min_rowid: int | None = None,
+        max_rowid: int | None = None,
         batch_size: int = 256,
     ) -> Iterator[CachedEntry]:
         if not self._has_table:
             return
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1")
-        clauses = ["rowid > ?", "profile_version = ?"]
-        base_params: list[Any] = [FETCH_PROFILE_VERSION]
+        if min_rowid is not None and max_rowid is not None and min_rowid > max_rowid:
+            return
+        clauses = ["rowid > ?"]
+        base_params: list[Any] = []
+        if max_rowid is not None:
+            clauses.append("rowid <= ?")
+            base_params.append(max_rowid)
+        clauses.append("profile_version = ?")
+        base_params.append(FETCH_PROFILE_VERSION)
         if source is not None:
             clauses.append("source = ?")
             base_params.append(source)
@@ -420,7 +438,7 @@ class CacheStore:
             "ORDER BY rowid ASC "
             "LIMIT ?"
         )
-        last_rowid = 0
+        last_rowid = min_rowid - 1 if min_rowid is not None else 0
         while True:
             cursor = self.conn.execute(query, (last_rowid, *base_params, batch_size))
             rows_in_batch = 0
@@ -456,4 +474,6 @@ class CacheStore:
             finally:
                 cursor.close()
             if rows_in_batch < batch_size:
+                break
+            if max_rowid is not None and last_rowid >= max_rowid:
                 break
