@@ -1,3 +1,5 @@
+import os
+import sqlite3
 import time
 import unittest
 from pathlib import Path
@@ -417,17 +419,16 @@ class CacheTests(unittest.TestCase):
                 self.assertNotIsInstance(all_iter, list)
                 first = next(all_iter)
                 self.assertEqual(
-                    (first.target, first.source), ("https://b.example", "browser")
+                    (first.target, first.source), ("https://a.example", "requests")
                 )
                 remaining = list(all_iter)
                 all_entries = [first, *remaining]
-                self.assertEqual(len(all_entries), 2)
                 self.assertEqual(
-                    {(entry.target, entry.source) for entry in all_entries},
-                    {
+                    [(entry.target, entry.source) for entry in all_entries],
+                    [
                         ("https://a.example", "requests"),
                         ("https://b.example", "browser"),
-                    },
+                    ],
                 )
 
                 browser_only = list(cache.iter_records(source="browser"))
@@ -441,6 +442,122 @@ class CacheTests(unittest.TestCase):
                     [(entry.target, entry.source) for entry in fresh_only],
                     [("https://b.example", "browser")],
                 )
+
+                cutoff_only = list(
+                    cache.iter_records(min_updated_at=int(time.time()) - 60)
+                )
+                self.assertEqual(
+                    [(entry.target, entry.source) for entry in cutoff_only],
+                    [("https://b.example", "browser")],
+                )
+
+    def test_iter_records_paginates_across_batches_in_rowid_order_without_temp_btree(
+        self,
+    ):
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            with CacheStore(db) as cache:
+                targets = [
+                    ("https://t1.example", "requests"),
+                    ("https://t2.example", "browser"),
+                    ("https://t3.example", "requests"),
+                    ("https://t4.example", "browser"),
+                    ("https://t5.example", "requests"),
+                ]
+                for target, source in targets:
+                    cache.set(target, source, None, make_fetch(source), "default")
+
+                paginated = list(cache.iter_records(batch_size=2))
+                self.assertEqual(
+                    [(entry.target, entry.source) for entry in paginated],
+                    targets,
+                )
+
+                browser_paginated = list(
+                    cache.iter_records(source="browser", batch_size=1)
+                )
+                self.assertEqual(
+                    [(entry.target, entry.source) for entry in browser_paginated],
+                    [
+                        ("https://t2.example", "browser"),
+                        ("https://t4.example", "browser"),
+                    ],
+                )
+
+                plan_rows = cache.conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT rowid, target, source, proxy, identity, "
+                    "observation_json, created_at, updated_at "
+                    "FROM fetch_records "
+                    "WHERE rowid > ? AND profile_version = ? "
+                    "ORDER BY rowid ASC LIMIT ?",
+                    (0, FETCH_PROFILE_VERSION, 256),
+                ).fetchall()
+                plan_text = " ".join(str(row[-1]) for row in plan_rows).upper()
+                self.assertNotIn("TEMP B-TREE", plan_text)
+
+    def test_readonly_store_handles_empty_db_and_special_path_characters(self):
+        with TemporaryDirectory() as tmpdir:
+            empty_db = Path(tmpdir) / "empty.db"
+            empty_db.touch()
+            with CacheStore(empty_db, readonly=True) as cache:
+                self.assertEqual(list(cache.iter_records()), [])
+                self.assertFalse(
+                    cache.has("https://example.com", "requests", None, 0, "default")
+                )
+                self.assertIsNone(
+                    cache.get("https://example.com", "requests", None, 0, "default")
+                )
+            self.assertEqual(empty_db.stat().st_size, 0)
+
+            special_db = Path(tmpdir) / "cache #1?query%20name.db"
+            with CacheStore(special_db) as cache:
+                cache.set("https://special.example", "requests", None, make_fetch())
+
+            with CacheStore(special_db, readonly=True) as cache:
+                entries = list(cache.iter_records())
+                self.assertEqual(
+                    [e.target for e in entries], ["https://special.example"]
+                )
+
+    def test_readonly_store_wal_dir_immutable_fallback_respects_nonempty_wal(self):
+        if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            self.skipTest("directory chmod readonly check requires non-root POSIX")
+
+        with TemporaryDirectory() as tmpdir:
+            ro_dir = Path(tmpdir) / "ro"
+            ro_dir.mkdir()
+            db = ro_dir / "results.db"
+            with CacheStore(db) as cache:
+                cache.set("https://ro.example", "requests", None, make_fetch())
+                cache.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+            wal_path = Path(f"{db}-wal")
+            shm_path = Path(f"{db}-shm")
+            if shm_path.exists():
+                shm_path.unlink()
+            if wal_path.exists():
+                wal_path.unlink()
+
+            ro_dir.chmod(0o555)
+            try:
+                with CacheStore(db, readonly=True) as cache:
+                    entries = list(cache.iter_records())
+                self.assertEqual([e.target for e in entries], ["https://ro.example"])
+            finally:
+                ro_dir.chmod(0o755)
+
+            # With a non-empty -wal file and no -shm in a read-only dir, do NOT
+            # silently fall back to immutable=1 (which would hide uncheckpointed data).
+            wal_path.write_bytes(b"nonempty-wal-placeholder")
+            if shm_path.exists():
+                shm_path.unlink()
+            ro_dir.chmod(0o555)
+            try:
+                with self.assertRaises(sqlite3.OperationalError):
+                    CacheStore(db, readonly=True)
+            finally:
+                ro_dir.chmod(0o755)
 
     def test_provider_set_does_not_affect_cache_lookup(self):
         with TemporaryDirectory() as tmpdir:

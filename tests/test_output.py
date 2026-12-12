@@ -364,6 +364,96 @@ class OutputTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), "")
             self.assertFalse(missing_db.exists())
 
+    def test_cache_dump_empty_db_file_exits_cleanly_without_modifying_file(self):
+        with TemporaryDirectory() as tmpdir:
+            empty_db = Path(tmpdir) / "empty.db"
+            empty_db.touch()
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = main(
+                    ["cache", "dump", "--db", str(empty_db), "--output", "jsonl"]
+                )
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(empty_db.stat().st_size, 0)
+
+    def test_cache_dump_broken_pipe_under_stringio_stdout_exits_zero(self):
+        from tech_scan.diagnostics import Diagnostics
+        from tech_scan.scheduler import run_cache_dump
+
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "results.db"
+            with CacheStore(db) as store:
+                store.set(
+                    "https://a.example",
+                    "requests",
+                    None,
+                    FetchResult(
+                        input="https://a.example",
+                        url="https://a.example",
+                        final_url="https://a.example/",
+                        status=200,
+                        headers={"server": "nginx"},
+                        cookies={},
+                        body="<html>a</html>",
+                        mode="requests",
+                    ),
+                    "default",
+                )
+
+            args = parse_args(["cache", "dump", "--db", str(db), "--output", "jsonl"])
+            args._diagnostics = Diagnostics(0)
+
+            def raise_broken_pipe(_result):
+                raise BrokenPipeError("broken pipe")
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = run_cache_dump(
+                    args, ["builtin"], ["builtin"], raise_broken_pipe
+                )
+
+            self.assertEqual(exit_code, 0)
+
+    def test_print_ready_avoids_to_json_on_scan_result(self):
+        from tech_scan.diagnostics import Diagnostics
+        from tech_scan.models import CacheInfo, ScanResult
+        from tech_scan.scheduler import _print_ready
+
+        result = ScanResult(
+            input="https://a.example",
+            url="https://a.example",
+            final_url="https://a.example/",
+            status=200,
+            scan_mode="cache-dump",
+            fetch_mode="requests",
+            providers=["builtin"],
+            cache=CacheInfo(policy="dump", lookup="hit", write="not_attempted"),
+            observations=[],
+            technologies=[],
+            error=None,
+        )
+        printed = []
+        stderr = io.StringIO()
+        args = parse_args(["cache", "dump", "--output", "jsonl"])
+        args._diagnostics = Diagnostics(0, stream=stderr)
+
+        with patch.object(
+            ScanResult,
+            "to_json",
+            side_effect=AssertionError("should not call to_json in _print_ready"),
+        ):
+            _print_ready(args, result, printed.append)
+            args._diagnostics = Diagnostics(3, stream=stderr)
+            _print_ready(args, result, printed.append)
+
+        self.assertEqual(len(printed), 2)
+        self.assertIn(
+            "result ready: target=https://a.example cache.lookup=hit providers=builtin",
+            stderr.getvalue(),
+        )
+
     def test_cache_dump_streams_results_one_record_at_a_time(self):
         from tech_scan.cache import CacheRecord, CachedEntry
         from tech_scan.diagnostics import Diagnostics

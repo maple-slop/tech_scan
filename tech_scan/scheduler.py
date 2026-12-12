@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import os
 import queue
 import sys
@@ -46,24 +47,25 @@ def _log_interrupted(args: argparse.Namespace) -> None:
         diagnostics.log(1, "scan interrupted; cancelling pending work")
 
 
-def _result_json(result: SchedulerResult) -> dict[str, Any]:
-    if isinstance(result, ScanResult):
-        return result.to_json()
-    return dict(result)
-
-
 def _print_ready(
     args: argparse.Namespace, result: SchedulerResult, print_result: ResultPrinter
 ) -> None:
-    result_json = _result_json(result)
     diagnostics = getattr(args, "_diagnostics", None)
-    if diagnostics:
-        cache = result_json.get("cache") or {}
+    if diagnostics and diagnostics.enabled(3):
+        if isinstance(result, ScanResult):
+            url = result.url
+            cache_lookup = result.cache.lookup
+            providers = result.providers
+        else:
+            cache = result.get("cache") or {}
+            url = result.get("url")
+            cache_lookup = cache.get("lookup")
+            providers = result.get("providers") or []
         diagnostics.log(
             3,
-            f"result ready: target={result_json.get('url')} "
-            f"cache.lookup={cache.get('lookup')} "
-            f"providers={','.join(result_json.get('providers') or [])}",
+            f"result ready: target={url} "
+            f"cache.lookup={cache_lookup} "
+            f"providers={','.join(providers)}",
         )
     print_result(result)
 
@@ -363,7 +365,7 @@ def run_cache_dump(
     source_filter = None if mode == "all" else mode
     runner: ScanRunner | None = None
     try:
-        with CacheStore(args.db) as store:
+        with CacheStore(args.db, readonly=True) as store:
             for entry in store.iter_records(source=source_filter, ttl=args.cache_ttl):
                 if runner is None:
                     providers = build_providers(providers_requested)
@@ -379,9 +381,15 @@ def run_cache_dump(
                 )
                 _print_ready(args, result, print_result)
     except BrokenPipeError:
+        try:
+            stdout_fd = sys.stdout.fileno()
+        except (AttributeError, io.UnsupportedOperation, ValueError):
+            return 0
         devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        os.close(devnull)
+        try:
+            os.dup2(devnull, stdout_fd)
+        finally:
+            os.close(devnull)
         return 0
     except KeyboardInterrupt:
         _log_interrupted(args)

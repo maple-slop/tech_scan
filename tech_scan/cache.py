@@ -203,9 +203,42 @@ def _observation_from_json(
     )
 
 
+def _has_nonempty_wal(resolved_path: Path) -> bool:
+    wal_path = Path(f"{resolved_path}-wal")
+    try:
+        return wal_path.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
 class CacheStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, readonly: bool = False):
         self.path = path
+        self.readonly = readonly
+        self._has_table = True
+        if readonly:
+            resolved = self.path.resolve()
+            base_uri = resolved.as_uri()
+            self.conn = sqlite3.connect(f"{base_uri}?mode=ro", uri=True, timeout=30)
+            try:
+                self._has_table = self._probe_fetch_records_table()
+            except sqlite3.OperationalError as exc:
+                self.conn.close()
+                if "readonly" not in str(exc).lower() or _has_nonempty_wal(resolved):
+                    raise
+                self.conn = sqlite3.connect(
+                    f"{base_uri}?mode=ro&immutable=1", uri=True, timeout=30
+                )
+                try:
+                    self._has_table = self._probe_fetch_records_table()
+                except BaseException:
+                    self.conn.close()
+                    raise
+            except BaseException:
+                self.conn.close()
+                raise
+            return
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.path, timeout=30)
         self.conn.execute("PRAGMA journal_mode=WAL")
@@ -225,6 +258,12 @@ class CacheStore:
             """
         )
         self.conn.commit()
+
+    def _probe_fetch_records_table(self) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fetch_records'"
+        ).fetchone()
+        return row is not None
 
     def close(self) -> None:
         self.conn.close()
@@ -251,6 +290,8 @@ class CacheStore:
         ttl: int,
         identity: str | None = None,
     ) -> bool:
+        if not self._has_table:
+            return False
         key = self.key(target, source, proxy, identity)
         row = self.conn.execute(
             """
@@ -275,6 +316,8 @@ class CacheStore:
         ttl: int,
         identity: str | None = None,
     ) -> CacheRecord | None:
+        if not self._has_table:
+            return None
         key = self.key(target, source, proxy, identity)
         row = self.conn.execute(
             """
@@ -349,50 +392,68 @@ class CacheStore:
         *,
         source: str | None = None,
         ttl: int = 0,
+        min_updated_at: int | None = None,
+        batch_size: int = 256,
     ) -> Iterator[CachedEntry]:
-        clauses = ["profile_version = ?"]
-        params: list[Any] = [FETCH_PROFILE_VERSION]
+        if not self._has_table:
+            return
+        if batch_size < 1:
+            raise ValueError("batch_size must be >= 1")
+        clauses = ["rowid > ?", "profile_version = ?"]
+        base_params: list[Any] = [FETCH_PROFILE_VERSION]
         if source is not None:
             clauses.append("source = ?")
-            params.append(source)
-        if ttl > 0:
+            base_params.append(source)
+        cutoff = (
+            min_updated_at
+            if min_updated_at is not None
+            else (int(time.time()) - ttl if ttl > 0 else None)
+        )
+        if cutoff is not None:
             clauses.append("updated_at >= ?")
-            params.append(int(time.time()) - ttl)
-        rowid_query = (
-            "SELECT rowid "
+            base_params.append(cutoff)
+        query = (
+            "SELECT rowid, target, source, proxy, identity, "
+            "observation_json, created_at, updated_at "
             "FROM fetch_records "
             f"WHERE {' AND '.join(clauses)} "
-            "ORDER BY updated_at DESC, target ASC, source ASC"
+            "ORDER BY rowid ASC "
+            "LIMIT ?"
         )
-        rowids = [int(row[0]) for row in self.conn.execute(rowid_query, params)]
-        row_query = (
-            "SELECT target, source, proxy, identity, observation_json, created_at, updated_at "
-            "FROM fetch_records "
-            "WHERE rowid = ?"
-        )
-        for rowid in rowids:
-            row = self.conn.execute(row_query, (rowid,)).fetchone()
-            if row is None:
-                continue
-            (
-                row_target,
-                row_source,
-                row_proxy,
-                row_identity,
-                observation_json,
-                created_at,
-                updated_at,
-            ) = row
-            observation = _observation_from_json(
-                json.loads(observation_json),
-                str(row_target),
-                int(created_at),
-                int(updated_at),
-            )
-            yield CachedEntry(
-                target=str(row_target),
-                source=str(row_source),
-                proxy=None if row_proxy is None else str(row_proxy),
-                identity=str(row_identity or ""),
-                record=CacheRecord(observation, int(created_at), int(updated_at)),
-            )
+        last_rowid = 0
+        while True:
+            cursor = self.conn.execute(query, (last_rowid, *base_params, batch_size))
+            rows_in_batch = 0
+            try:
+                for row in cursor:
+                    rows_in_batch += 1
+                    (
+                        rowid,
+                        row_target,
+                        row_source,
+                        row_proxy,
+                        row_identity,
+                        observation_json,
+                        created_at,
+                        updated_at,
+                    ) = row
+                    last_rowid = int(rowid)
+                    observation = _observation_from_json(
+                        json.loads(observation_json),
+                        str(row_target),
+                        int(created_at),
+                        int(updated_at),
+                    )
+                    yield CachedEntry(
+                        target=str(row_target),
+                        source=str(row_source),
+                        proxy=None if row_proxy is None else str(row_proxy),
+                        identity=str(row_identity or ""),
+                        record=CacheRecord(
+                            observation, int(created_at), int(updated_at)
+                        ),
+                    )
+            finally:
+                cursor.close()
+            if rows_in_batch < batch_size:
+                break

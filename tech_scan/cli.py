@@ -191,8 +191,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "dump",
         help="Re-run detection over all cached fetch observations without reading stdin.",
         description=(
-            "Enumerate all cached fetch observations for the current profile version "
-            "(ignoring proxy and TLS identity) and emit detection results."
+            "Stream all cached fetch observations for the current profile version "
+            "(ignoring proxy and TLS identity) in storage (rowid) order and emit detection results."
         ),
     )
     _add_common_args(dump_parser)
