@@ -1,14 +1,51 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from tech_scan.models import Evidence, FetchResult, Finding
 from tech_scan.url_policy import same_site
 
 from .base import Provider
 from .builtin_rules import IMPLIED_RULES, RULES
+from .builtin_rules.common import (
+    Detector,
+    Rule,
+    _AnyDetector,
+    _BodyDetector,
+    _ScriptBodyDetector,
+)
+from .regex_compile import RegexSetMatcher
 from .signals import DetectionSignals
 
 
 THIRD_PARTY_SCRIPT_BODY_MAX_CONFIDENCE = 50
+
+
+@dataclass(frozen=True, slots=True)
+class _BodyStep:
+    pattern_id: int
+    evidence: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ScriptBodyStep:
+    pattern_id: int
+    evidence_label: str
+    same_site_only: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _CallableStep:
+    detector: Detector
+
+
+_RuleStep = _BodyStep | _ScriptBodyStep | _CallableStep
+
+
+@dataclass(frozen=True, slots=True)
+class _CompiledRule:
+    rule: Rule
+    steps: tuple[_RuleStep, ...]
 
 
 def _effective_confidence(
@@ -33,6 +70,39 @@ def _effective_confidence(
 class BuiltinProvider(Provider):
     name = "builtin"
 
+    def __init__(self) -> None:
+        body_patterns: list[tuple[str, bool]] = []
+        script_body_patterns: list[tuple[str, bool]] = []
+
+        def flatten(detector: Detector) -> list[_RuleStep]:
+            if isinstance(detector, _AnyDetector):
+                steps: list[_RuleStep] = []
+                for child in detector.detectors:
+                    steps.extend(flatten(child))
+                return steps
+            if isinstance(detector, _BodyDetector):
+                pattern_id = len(body_patterns)
+                body_patterns.append((detector.pattern, detector.case_sensitive))
+                return [_BodyStep(pattern_id=pattern_id, evidence=detector.evidence)]
+            if isinstance(detector, _ScriptBodyDetector):
+                pattern_id = len(script_body_patterns)
+                script_body_patterns.append((detector.pattern, detector.case_sensitive))
+                return [
+                    _ScriptBodyStep(
+                        pattern_id=pattern_id,
+                        evidence_label=detector.evidence_label,
+                        same_site_only=detector.same_site_only,
+                    )
+                ]
+            return [_CallableStep(detector=detector)]
+
+        self._compiled_rules: tuple[_CompiledRule, ...] = tuple(
+            _CompiledRule(rule=rule, steps=tuple(flatten(rule.detect)))
+            for rule in RULES
+        )
+        self._body_matcher = RegexSetMatcher.compile(body_patterns)
+        self._script_body_matcher = RegexSetMatcher.compile(script_body_patterns)
+
     def detect_with_signals(
         self,
         fetch: FetchResult,
@@ -40,9 +110,54 @@ class BuiltinProvider(Provider):
     ) -> list[Finding]:
         findings: dict[tuple[str, str], Finding] = {}
         target_url = fetch.final_url or fetch.url or ""
+        body_hits = (
+            set(self._body_matcher.match_indices(signals.body_search))
+            if signals.body
+            else set()
+        )
+        script_hits: dict[int, list[str]] = {}
+        for resource, body_search in signals.script_body_resources:
+            matched_ids = self._script_body_matcher.match_indices(body_search)
+            if not matched_ids:
+                continue
+            source_url = resource.final_url or resource.url
+            for pattern_id in matched_ids:
+                script_hits.setdefault(pattern_id, []).append(source_url)
 
-        for rule in RULES:
-            evidence = rule.detect(fetch, signals)
+        for compiled in self._compiled_rules:
+            rule = compiled.rule
+            evidence: list[Evidence] = []
+            for step in compiled.steps:
+                if isinstance(step, _BodyStep):
+                    if step.pattern_id in body_hits:
+                        item = Evidence(source="body", detail=step.evidence)
+                        if item not in evidence:
+                            evidence.append(item)
+                elif isinstance(step, _ScriptBodyStep):
+                    urls = script_hits.get(step.pattern_id)
+                    if not urls:
+                        continue
+                    for source_url in urls:
+                        if (
+                            step.same_site_only
+                            and target_url
+                            and (
+                                not source_url or not same_site(target_url, source_url)
+                            )
+                        ):
+                            continue
+                        item = Evidence(
+                            source="script_body",
+                            detail=step.evidence_label,
+                            url=source_url,
+                        )
+                        if item not in evidence:
+                            evidence.append(item)
+                else:
+                    for item in step.detector(fetch, signals):
+                        if item not in evidence:
+                            evidence.append(item)
+
             if not evidence:
                 continue
 
@@ -60,7 +175,7 @@ class BuiltinProvider(Provider):
                     dimension=rule.dimension,
                     provider=self.name,
                     confidence=confidence,
-                    evidence=list(dict.fromkeys(evidence)),
+                    evidence=evidence,
                 )
 
         self._add_implied_findings(findings)

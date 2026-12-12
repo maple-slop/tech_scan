@@ -101,7 +101,7 @@ Diagnostics:
 - `tech_scan/cache.py`: SQLite cache store and cacheability policy for fetched observations.
 - `tech_scan/providers/`: builtin rules and vendored `wappalyzergo` fingerprints.
 - `tech_scan/providers/signals.py`: shared per-fetch detection signals. It parses primary HTML once with `selectolax`, exposes meta/script/url/DOM views, and is reused across providers for one scan result.
-- `tech_scan/providers/regex_compile.py`: provider regex wrapper. It lazily compiles with RE2 when possible, falls back to Python `re`, exposes conservative required-literal `may_match()` prechecks, and keeps regex `search()` authoritative.
+- `tech_scan/providers/regex_compile.py`: provider regex wrapper. It lazily compiles single patterns with RE2 when possible (`compile_regex()`), provides single-pass multi-pattern `re2.Set` scanning (`RegexSetMatcher`) for HTML and JS bodies/URLs, falls back to Python `re`, exposes conservative required-literal `may_match()` prechecks, and keeps regex `search()` authoritative.
 - `tech_scan/providers/wappalyzer_engine.py`: internal Wappalyzer fingerprint engine used by the vendored `wappalyzergo` provider; not a public provider. It precompiles fingerprints, indexes cheap signals, supports static DOM checks through `selectolax`, and gates script-body checks through matched `scriptSrc` resources where available.
 - `tech_scan/output.py`: human and JSONL output formatting.
 - `tech_scan/models.py`: fetch observations, resolved observations, scan results, findings, and output cache metadata.
@@ -193,7 +193,7 @@ Provider regexes should go through `compile_regex()`, not raw `re.compile()`, un
 
 RE2 is useful for provider matching because providers run fewer regexes over potentially large HTML and JavaScript bodies, where predictable linear scans and C++ execution can offset Python extension call overhead. Do not generalize that to every regex use in the project: many regexes over tiny strings, such as adblock URL checks, are usually faster with literal prechecks and lazy Python `re`.
 
-`SearchText`, `LazySearchPattern`, `DetectionSignals`, and Wappalyzer compiled/runtime dataclasses are slotted hot-path objects. Do not attach ad hoc attributes to them; add explicit fields if state is genuinely needed.
+`SearchText`, `LazySearchPattern`, `RegexSetMatcher`, `DetectionSignals`, builtin detector descriptors, and Wappalyzer compiled/runtime dataclasses are slotted hot-path objects. Do not attach ad hoc attributes to them; add explicit fields if state is genuinely needed.
 
 Do not add public imports for internal provider or fetcher helper APIs in package `__init__.py` files. Import implementation helpers from their owning modules, such as `tech_scan.url_policy`, `tech_scan.html_extract`, `tech_scan.fetchers.auto`, or `tech_scan.providers.wappalyzer_engine`.
 

@@ -13,11 +13,17 @@ from tech_scan.providers import (
 )
 from tech_scan.providers.wappalyzergo import load_vendored_fingerprints
 from tech_scan.providers.signals import DetectionSignals
-from tech_scan.providers.builtin_rules.common import body_detector
+from tech_scan.providers.builtin_rules.common import (
+    any_detector,
+    body_detector,
+    script_body_detector,
+)
+import tech_scan.providers.regex_compile as provider_regex_compile
 import tech_scan.providers.wappalyzer_engine as wappalyzer_engine
 import tech_scan.providers.signals as provider_signals
 from tech_scan.providers.regex_compile import (
     LazySearchPattern,
+    RegexSetMatcher,
     SearchText,
     compile_regex,
     extract_literal,
@@ -198,6 +204,92 @@ class ProviderRegexCompileTests(unittest.TestCase):
         )
         self.assertEqual(regex.may_match_calls, 1)
         self.assertEqual(regex.search_calls, 0)
+
+    def test_regex_set_matcher_mixed_case_fallbacks_and_edge_cases(self):
+        matcher = RegexSetMatcher.compile(
+            [
+                (r"alpha-marker", False),
+                (r"BetaMarker", True),
+                (r"foo)(bar", False),  # invalid syntax must not inject into (?i:...)
+                (r"(?!angular\.io)\bangular\.js", False),  # RE2-unsupported lookahead
+                (r"([a-z]+)=\1", False),  # RE2-unsupported backreference
+                (r"<[^>]{1,512}\bwire:", False),  # large repetition routed to fallback
+                (r"^$", False),
+            ]
+        )
+        self.assertFalse(hasattr(matcher, "__dict__"))
+        fallback_ids = {entry_id for entry_id, _ in matcher._fallback}
+        self.assertLessEqual({2, 3, 4, 5}, fallback_ids)
+
+        self.assertEqual(set(matcher.match_indices("")), {6})
+        self.assertEqual(
+            set(
+                matcher.match_indices("ALPHA-MARKER BetaMarker /static/angular.js x=x")
+            ),
+            {0, 1, 3, 4},
+        )
+        self.assertEqual(
+            set(matcher.match_indices("betamarker https://angular.io/app.js")),
+            set(),
+        )
+        self.assertEqual(
+            set(matcher.match_indices('<div wire:id="1"></div>')),
+            {5},
+        )
+        # Lone surrogate triggers UTF-8 error-replace retry instead of crashing
+        self.assertEqual(
+            set(matcher.match_indices("prefix\ud800alpha-marker BetaMarker")),
+            {0, 1},
+        )
+
+        empty_matcher = RegexSetMatcher.compile([])
+        self.assertEqual(empty_matcher.match_indices("anything"), [])
+
+    def test_regex_set_matcher_falls_back_when_re2_missing_or_compile_fails(self):
+        entries = [(r"react-dom", False), (r"Vue\.config", True)]
+
+        with patch.object(provider_regex_compile, "re2", None):
+            no_re2 = RegexSetMatcher.compile(entries)
+        self.assertIsNone(no_re2._re2_set)
+        self.assertEqual(
+            set(no_re2.match_indices("REACT-DOM Vue.config")),
+            {0, 1},
+        )
+        self.assertEqual(set(no_re2.match_indices("vue.config")), set())
+
+        if re2 is not None:
+
+            class FailingSet:
+                def Add(self, pattern):
+                    return 0
+
+                def Compile(self):
+                    raise re2.error("simulated OOM")
+
+            with patch.object(
+                re2.Set,
+                "SearchSet",
+                return_value=FailingSet(),
+            ):
+                failed_compile = RegexSetMatcher.compile(entries)
+            self.assertIsNone(failed_compile._re2_set)
+            self.assertEqual(
+                set(failed_compile.match_indices("REACT-DOM Vue.config")),
+                {0, 1},
+            )
+
+    def test_builtin_descriptors_and_compiled_rules_are_slotted(self):
+        b = body_detector(r"marker", "body marker")
+        sb = script_body_detector(r"marker", "script body")
+        a = any_detector(b, sb)
+        provider = BuiltinProvider()
+
+        self.assertFalse(hasattr(b, "__dict__"))
+        self.assertFalse(hasattr(sb, "__dict__"))
+        self.assertFalse(hasattr(a, "__dict__"))
+        self.assertTrue(
+            all(not hasattr(r, "__dict__") for r in provider._compiled_rules)
+        )
 
 
 def make_fetch_with_resources(
@@ -2413,6 +2505,145 @@ class ProviderTests(unittest.TestCase):
         # Akamai-GRN and X-Azure-Ref were matched as finding evidence so they are suppressed;
         # X-Timer is not an observed header; unmatched Server remains observed.
         self.assertEqual(observed_names, {"Server"})
+
+    def test_builtin_batched_detection_preserves_exact_order_and_capping(self):
+        from tech_scan.providers.builtin import _effective_confidence
+        from tech_scan.providers.builtin_rules import RULES
+
+        fetch = make_fetch_with_resources(
+            url="https://app.example.com",
+            headers={"x-drupal-cache": "HIT"},
+            body=(
+                "<html><body>drupalSettings <div data-reactroot></div> "
+                "<script src='/core/misc/drupal.js'></script>"
+                "</body></html>"
+            ),
+            resources=[
+                script_resource(
+                    url="https://app.example.com/core/misc/drupal.js",
+                    body="window.drupalSettings = {}; next/dist/client; Vue.config = {};",
+                ),
+                script_resource(
+                    url="https://cdn.thirdparty.net/widget.js",
+                    body="ReactDOM.render(); next/dist/client; angular.module('x');",
+                ),
+            ],
+        )
+        signals = DetectionSignals.from_fetch(fetch)
+        batched = BuiltinProvider().detect_with_signals(fetch, signals)
+
+        # Reference direct per-rule evaluation without RegexSetMatcher
+        expected_map = {}
+        target_url = fetch.final_url or fetch.url or ""
+        for rule in RULES:
+            evidence = rule.detect(fetch, signals)
+            if not evidence:
+                continue
+            conf = _effective_confidence(rule.confidence, evidence, target_url)
+            key = (rule.name.lower(), rule.dimension)
+            existing = expected_map.get(key)
+            if existing:
+                existing.confidence = max(existing.confidence, conf)
+                for item in evidence:
+                    if item not in existing.evidence:
+                        existing.evidence.append(item)
+            else:
+                from tech_scan.models import Finding
+
+                expected_map[key] = Finding(
+                    name=rule.name,
+                    dimension=rule.dimension,
+                    provider="builtin",
+                    confidence=conf,
+                    evidence=list(dict.fromkeys(evidence)),
+                )
+        BuiltinProvider()._add_implied_findings(expected_map)
+
+        self.assertSameFindings(batched, list(expected_map.values()))
+        by_name = {f.name: f for f in batched}
+        self.assertEqual(by_name["AngularJS"].confidence, 50)
+        self.assertEqual(by_name["Next.js"].confidence, 70)
+        self.assertEqual(
+            [e.url for e in by_name["Next.js"].evidence if e.source == "script_body"],
+            ["https://app.example.com/core/misc/drupal.js"],
+        )
+
+    def test_wappalyzer_regex_set_edge_cases_empty_confidence_zero_and_url_order(self):
+        provider = WappalyzerGoProvider(
+            data={
+                "apps": {
+                    "EmptyHtmlApp": {
+                        "cats": [12],
+                        "html": [""],
+                    },
+                    "ZeroConfHtmlApp": {
+                        "cats": [12],
+                        "html": [r"zero-conf-marker\;confidence:0"],
+                    },
+                    "EmptyScriptSrcApp": {
+                        "cats": [12],
+                        "scriptSrc": [""],
+                    },
+                    "ZeroConfScriptSrcApp": {
+                        "cats": [12],
+                        "scriptSrc": [r"skipme\.js\;confidence:0"],
+                    },
+                    "MultiOrderApp": {
+                        "cats": [12],
+                        "scriptSrc": [r"second\.js", r"first\.js"],
+                    },
+                    "LookaheadScriptApp": {
+                        "cats": [12],
+                        "scriptSrc": [r"(?!angular\.io)\bangular.{0,32}\.js"],
+                    },
+                }
+            }
+        )
+
+        # Empty body still matches EmptyHtmlApp; empty script list does not match EmptyScriptSrcApp
+        empty_fetch = make_fetch(body="")
+        empty_signals = DetectionSignals.from_fetch(empty_fetch)
+        ctx = provider._build_match_context(empty_signals)
+        self.assertFalse(hasattr(ctx, "__dict__"))
+        empty_names = names(provider.detect_with_signals(empty_fetch, empty_signals))
+        self.assertEqual(empty_names, {"EmptyHtmlApp"})
+
+        # Multi-URL ordering + confidence:0 HTML vs scriptSrc + lookahead fallback
+        fetch = make_fetch_with_resources(
+            body="<html>zero-conf-marker</html>",
+            resources=[
+                script_resource(url="https://example.com/first.js", body=""),
+                script_resource(url="https://example.com/second.js", body=""),
+                script_resource(url="https://example.com/skipme.js", body=""),
+                script_resource(url="https://angular.io/app.js", body=""),
+                script_resource(url="https://example.com/angular.min.js", body=""),
+            ],
+        )
+        findings = provider.detect(fetch)
+        by_name = {f.name: f for f in findings}
+        self.assertIn("ZeroConfHtmlApp", by_name)
+        self.assertEqual(by_name["ZeroConfHtmlApp"].confidence, 100)
+        self.assertEqual(
+            by_name["ZeroConfHtmlApp"].evidence,
+            [Evidence(source="body", detail="html")],
+        )
+        self.assertNotIn("ZeroConfScriptSrcApp", by_name)
+        self.assertIn("EmptyScriptSrcApp", by_name)
+        self.assertEqual(
+            by_name["MultiOrderApp"].evidence,
+            [
+                Evidence(source="script_url", detail="https://example.com/second.js"),
+                Evidence(source="script_url", detail="https://example.com/first.js"),
+            ],
+        )
+        self.assertEqual(
+            by_name["LookaheadScriptApp"].evidence,
+            [
+                Evidence(
+                    source="script_url", detail="https://example.com/angular.min.js"
+                )
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ from tech_scan.models import (
 from tech_scan.observations import header_display_name
 
 from .base import Provider
-from .regex_compile import SearchablePattern, SearchText, compile_regex
+from .regex_compile import RegexSetMatcher, SearchablePattern, SearchText, compile_regex
 from .signals import DetectionSignals, node_attributes, node_text
 
 
@@ -164,6 +164,7 @@ class _ScriptSrcMatch:
 @dataclass(slots=True)
 class _DetectionMatchContext:
     script_src: dict[str, _ScriptSrcMatch] = field(default_factory=dict)
+    html_matches: dict[str, int] = field(default_factory=dict)
 
     @property
     def script_src_apps(self) -> set[str]:
@@ -215,6 +216,12 @@ class _WappalyzerFingerprintProvider(Provider):
         self.js_apps: set[str] = set()
         self.dom_apps: set[str] = set()
         self.expensive_candidate_apps: set[str] = set()
+        self._html_matcher: RegexSetMatcher = RegexSetMatcher()
+        self._html_entries: tuple[tuple[str, int], ...] = ()
+        self._empty_html_matches: tuple[tuple[str, int], ...] = ()
+        self._script_src_matcher: RegexSetMatcher = RegexSetMatcher()
+        self._script_src_entries: tuple[tuple[str, int, int], ...] = ()
+        self._empty_script_src_matches: tuple[tuple[str, int, int], ...] = ()
         self._compile_apps()
 
     def detect_with_signals(
@@ -240,6 +247,13 @@ class _WappalyzerFingerprintProvider(Provider):
         return list(matched.values())
 
     def _compile_apps(self) -> None:
+        html_patterns: list[tuple[str, bool]] = []
+        html_entries: list[tuple[str, int]] = []
+        empty_html_matches: list[tuple[str, int]] = []
+        script_src_patterns: list[tuple[str, bool]] = []
+        script_src_entries: list[tuple[str, int, int]] = []
+        empty_script_src_matches: list[tuple[str, int, int]] = []
+
         for app_name, app in self.apps.items():
             if not isinstance(app, dict):
                 continue
@@ -269,18 +283,37 @@ class _WappalyzerFingerprintProvider(Provider):
                 self.meta_index[keyed.key].add(app_name)
             if compiled.script_src:
                 self.script_src_apps.add(app_name)
+                for pattern_idx, pattern in enumerate(compiled.script_src):
+                    if pattern.pattern == "":
+                        empty_script_src_matches.append(
+                            (app_name, pattern_idx, pattern.confidence)
+                        )
+                    else:
+                        script_src_patterns.append((pattern.pattern, False))
+                        script_src_entries.append(
+                            (app_name, pattern_idx, pattern.confidence)
+                        )
             if compiled.html:
                 self.html_apps.add(app_name)
+                for pattern in compiled.html:
+                    if pattern.pattern == "":
+                        empty_html_matches.append((app_name, pattern.confidence))
+                    else:
+                        html_patterns.append((pattern.pattern, False))
+                        html_entries.append((app_name, pattern.confidence))
             if compiled.js:
                 self.js_apps.add(app_name)
             if compiled.dom:
                 self.dom_apps.add(app_name)
-            if (
-                compiled.html
-                or compiled.dom
-                or (compiled.js and not compiled.script_src)
-            ):
+            if compiled.dom or (compiled.js and not compiled.script_src):
                 self.expensive_candidate_apps.add(app_name)
+
+        self._html_entries = tuple(html_entries)
+        self._empty_html_matches = tuple(empty_html_matches)
+        self._html_matcher = RegexSetMatcher.compile(html_patterns)
+        self._script_src_entries = tuple(script_src_entries)
+        self._empty_script_src_matches = tuple(empty_script_src_matches)
+        self._script_src_matcher = RegexSetMatcher.compile(script_src_patterns)
 
     def _compile_keyed_patterns(
         self, raw_patterns: object
@@ -376,27 +409,72 @@ class _WappalyzerFingerprintProvider(Provider):
 
     def _build_match_context(self, signals: DetectionSignals) -> _DetectionMatchContext:
         context = _DetectionMatchContext()
+
+        html_matches = context.html_matches
+        for app_name, conf in self._empty_html_matches:
+            prev = html_matches.get(app_name)
+            html_matches[app_name] = conf if prev is None else max(prev, conf)
+        if self._html_entries:
+            for entry_id in self._html_matcher.match_indices(signals.body_search):
+                app_name, conf = self._html_entries[entry_id]
+                prev = html_matches.get(app_name)
+                html_matches[app_name] = conf if prev is None else max(prev, conf)
+
         if not signals.script_srcs and not signals.script_resources:
             return context
 
-        script_urls = list(signals.script_srcs)
-        for resource in signals.script_resources:
-            if resource.url and resource.url not in script_urls:
-                script_urls.append(resource.url)
+        script_urls = list(
+            dict.fromkeys(
+                [
+                    *signals.script_srcs,
+                    *(
+                        resource.url
+                        for resource in signals.script_resources
+                        if resource.url
+                    ),
+                ]
+            )
+        )
 
-        for app_name in self.script_src_apps:
-            app = self.compiled_apps.get(app_name)
-            if app is None:
-                continue
-            match = self._match_script_src_patterns(app.script_src, script_urls)
-            if match.confidence:
-                context.script_src[app_name] = match
+        if script_urls and (self._script_src_entries or self._empty_script_src_matches):
+            app_conf: dict[str, int] = {}
+            app_url_hits: dict[str, dict[str, tuple[int, int]]] = {}
+
+            for app_name, pattern_idx, conf in self._empty_script_src_matches:
+                app_conf[app_name] = max(app_conf.get(app_name, 0), conf)
+                url_map = app_url_hits.setdefault(app_name, {})
+                for url_idx, url in enumerate(script_urls):
+                    existing = url_map.get(url)
+                    order_key = (pattern_idx, url_idx)
+                    if existing is None or order_key < existing:
+                        url_map[url] = order_key
+
+            if self._script_src_entries:
+                for url_idx, url in enumerate(script_urls):
+                    for entry_id in self._script_src_matcher.match_indices(url):
+                        app_name, pattern_idx, conf = self._script_src_entries[entry_id]
+                        app_conf[app_name] = max(app_conf.get(app_name, 0), conf)
+                        url_map = app_url_hits.setdefault(app_name, {})
+                        existing = url_map.get(url)
+                        order_key = (pattern_idx, url_idx)
+                        if existing is None or order_key < existing:
+                            url_map[url] = order_key
+
+            for app_name, conf in app_conf.items():
+                if not conf:
+                    continue
+                url_map = app_url_hits[app_name]
+                ordered_urls = [
+                    url for url, _ in sorted(url_map.items(), key=lambda item: item[1])
+                ]
+                context.script_src[app_name] = _ScriptSrcMatch(
+                    confidence=conf,
+                    urls=ordered_urls,
+                )
 
         if context.script_src:
-            for app_name, match in context.script_src.items():
-                app = self.compiled_apps.get(app_name)
-                if app is None:
-                    continue
+            for match in context.script_src.values():
+                url_set = set(match.urls)
                 for resource in signals.script_resources:
                     if resource.error or not resource.body:
                         continue
@@ -404,33 +482,10 @@ class _WappalyzerFingerprintProvider(Provider):
                         200 <= resource.status < 400
                     ):
                         continue
-                    if resource.url and resource.url in match.urls:
-                        match.resources.append(resource)
-                        match.bodies.append(SearchText(str(resource.body)))
-                        continue
-                    if resource.url and any(
-                        pattern.matches(resource.url) for pattern in app.script_src
-                    ):
+                    if resource.url and resource.url in url_set:
                         match.resources.append(resource)
                         match.bodies.append(SearchText(str(resource.body)))
         return context
-
-    def _match_script_src_patterns(
-        self,
-        patterns: list[_CompiledPattern],
-        urls: list[str],
-    ) -> _ScriptSrcMatch:
-        match = _ScriptSrcMatch()
-        seen_urls: set[str] = set()
-        for pattern in patterns:
-            for url in urls:
-                if not pattern.matches(url):
-                    continue
-                match.confidence = max(match.confidence, pattern.confidence)
-                if url not in seen_urls:
-                    seen_urls.add(url)
-                    match.urls.append(url)
-        return match
 
     def _candidate_apps(
         self,
@@ -444,6 +499,7 @@ class _WappalyzerFingerprintProvider(Provider):
             candidates.update(self.cookie_index.get(name, ()))
         for name in signals.meta:
             candidates.update(self.meta_index.get(name, ()))
+        candidates.update(context.html_matches)
         candidates.update(context.script_src_apps)
         return candidates
 
@@ -465,15 +521,12 @@ class _WappalyzerFingerprintProvider(Provider):
                 app.cookies, signals.cookies, "cookie", evidence
             ),
         )
-        confidence = max(
-            confidence,
-            self._match_text_patterns(
-                app.html,
-                [signals.body_search],
-                Evidence(source="body", detail="html"),
-                evidence,
-            ),
-        )
+        html_confidence = context.html_matches.get(app.name)
+        if html_confidence is not None:
+            confidence = max(confidence, html_confidence)
+            html_evidence = Evidence(source="body", detail="html")
+            if html_evidence not in evidence:
+                evidence.append(html_evidence)
         script_src_match = context.script_src.get(app.name)
         if script_src_match is not None:
             confidence = max(confidence, script_src_match.confidence)
@@ -600,25 +653,6 @@ class _WappalyzerFingerprintProvider(Provider):
                     evidence_item = Evidence(source=source, detail=keyed.raw_key)
                     if evidence_item not in evidence:
                         evidence.append(evidence_item)
-        return confidence
-
-    def _match_text_patterns(
-        self,
-        patterns: list[_CompiledPattern],
-        haystacks: list[str | SearchText],
-        evidence_item: Evidence,
-        evidence: list[Evidence],
-    ) -> int:
-        confidence = 0
-        search_haystacks = [
-            haystack if isinstance(haystack, SearchText) else SearchText(haystack)
-            for haystack in haystacks
-        ]
-        for pattern in patterns:
-            if any(pattern.matches(haystack) for haystack in search_haystacks):
-                confidence = max(confidence, pattern.confidence)
-                if evidence_item not in evidence:
-                    evidence.append(evidence_item)
         return confidence
 
     def _match_global_patterns(

@@ -121,26 +121,67 @@ def cookie_value_detector(
     return detect
 
 
+@dataclass(frozen=True, slots=True)
+class _BodyDetector:
+    pattern: str
+    evidence: str
+    case_sensitive: bool
+    regex: SearchablePattern
+
+    def __call__(self, fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
+        return (
+            [Evidence(source="body", detail=self.evidence)]
+            if _matches(self.regex, context.body_search)
+            else []
+        )
+
+
 def body_detector(
     pattern: str,
     evidence: str,
     *,
     case_sensitive: bool = False,
 ) -> Detector:
-    regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
-
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
-        return (
-            [Evidence(source="body", detail=evidence)]
-            if _matches(regex, context.body_search)
-            else []
-        )
-
-    return detect
+    return _BodyDetector(
+        pattern=pattern,
+        evidence=evidence,
+        case_sensitive=case_sensitive,
+        regex=_compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive),
+    )
 
 
 def _source_url(resource: ResourceObservation) -> str:
     return resource.final_url or resource.url
+
+
+@dataclass(frozen=True, slots=True)
+class _ScriptBodyDetector:
+    pattern: str
+    evidence_label: str
+    case_sensitive: bool
+    same_site_only: bool
+    regex: SearchablePattern
+
+    def __call__(self, fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
+        target_url = fetch.final_url or fetch.url or ""
+        evidence: list[Evidence] = []
+        for resource, body_search in context.script_body_resources:
+            source_url = _source_url(resource)
+            if (
+                self.same_site_only
+                and target_url
+                and (not source_url or not same_site(target_url, source_url))
+            ):
+                continue
+            if _matches(self.regex, body_search):
+                evidence.append(
+                    Evidence(
+                        source="script_body",
+                        detail=self.evidence_label,
+                        url=source_url,
+                    )
+                )
+        return evidence
 
 
 def script_body_detector(
@@ -150,28 +191,13 @@ def script_body_detector(
     case_sensitive: bool = False,
     same_site_only: bool = False,
 ) -> Detector:
-    regex = _compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive)
-
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
-        target_url = fetch.final_url or fetch.url or ""
-        evidence: list[Evidence] = []
-        for resource, body_search in context.script_body_resources:
-            source_url = _source_url(resource)
-            if (
-                same_site_only
-                and target_url
-                and (not source_url or not same_site(target_url, source_url))
-            ):
-                continue
-            if _matches(regex, body_search):
-                evidence.append(
-                    Evidence(
-                        source="script_body", detail=evidence_label, url=source_url
-                    )
-                )
-        return evidence
-
-    return detect
+    return _ScriptBodyDetector(
+        pattern=pattern,
+        evidence_label=evidence_label,
+        case_sensitive=case_sensitive,
+        same_site_only=same_site_only,
+        regex=_compile(pattern, literal_prefilter=True, case_sensitive=case_sensitive),
+    )
 
 
 def script_url_detector(
@@ -191,16 +217,21 @@ def script_url_detector(
     return detect
 
 
-def any_detector(*detectors: Detector) -> Detector:
-    def detect(fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
+@dataclass(frozen=True, slots=True)
+class _AnyDetector:
+    detectors: tuple[Detector, ...]
+
+    def __call__(self, fetch: FetchResult, context: DetectionContext) -> list[Evidence]:
         evidence: list[Evidence] = []
-        for detector in detectors:
+        for detector in self.detectors:
             for item in detector(fetch, context):
                 if item not in evidence:
                     evidence.append(item)
         return evidence
 
-    return detect
+
+def any_detector(*detectors: Detector) -> Detector:
+    return _AnyDetector(detectors=tuple(detectors))
 
 
 def global_detector(
